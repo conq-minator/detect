@@ -1,4 +1,4 @@
-# FogGuard ADAS (`aws-winter`)
+# fog detection
 
 Real-time foggy and rainy driving hazard warning system for Indian roads.
 
