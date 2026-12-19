@@ -1,0 +1,36 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & credentials
+.env
+.env.*
+kaggle.json
+access_token
+*.pem
+*.key
+
+# Local inference outputs, videos & generated exports
+runs/
+*_openvino_model/
+*.mp4
+*.webm
+*.avi
+*.mov
+*.mkv
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

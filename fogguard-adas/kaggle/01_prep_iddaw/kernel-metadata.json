@@ -1,0 +1,17 @@
+{
+  "id": "soumikbhuniya/fogguard-01-prep-iddaw",
+  "title": "fogguard-01-prep-iddaw",
+  "code_file": "prep_iddaw.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "dataset_sources": [
+    "nguyenit67/idd-aw-adverse-weather-drive-scenes-segmentation"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
