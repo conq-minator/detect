@@ -70,6 +70,7 @@ let currentFile = null;
 let currentObjectUrl = null;
 let liveStream = null;
 let liveTimer = null;
+let videoDetectTimer = null;
 let liveInFlight = false;
 const liveCaptureCanvas = document.createElement("canvas");
 const liveCaptureCtx = liveCaptureCanvas.getContext("2d");
@@ -159,6 +160,7 @@ function setupDropzone() {
 
 function handleSelectedFile(file) {
   if (liveStream) stopLiveCamera();
+  stopVideoDetection();
 
   if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
     alert("Please upload a valid image (JPG/PNG) or video (MP4/WebM) file.");
@@ -209,6 +211,7 @@ function setupActions() {
 
   fetchUrlBtn.addEventListener("click", () => {
     if (liveStream) stopLiveCamera();
+    stopVideoDetection();
     const url = datasetUrlInput.value.trim();
     if (!url) {
       alert("Please paste a valid image, video, or S3 URL first.");
@@ -230,6 +233,8 @@ function setupActions() {
 // LIVE CAMERA — Continuous real-time frame capture & YOLO detection
 // =============================================================================
 async function startLiveCamera() {
+  stopVideoDetection();
+
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     alert("Your browser does not support webcam access.");
     return;
@@ -253,6 +258,7 @@ async function startLiveCamera() {
   inputVideo.controls = false;
   inputVideo.muted = true;
   inputVideo.classList.remove("hidden");
+  liveFeedBadge.textContent = "● LIVE";
   liveFeedBadge.classList.remove("hidden");
 
   await inputVideo.play();
@@ -285,6 +291,14 @@ function stopLiveCamera() {
   liveCameraBtnText.textContent = "Start Live Camera";
   runPredictBtn.disabled = !currentFile;
   previewStatusBadge.textContent = "Live camera stopped";
+}
+
+function stopVideoDetection() {
+  if (videoDetectTimer) {
+    clearInterval(videoDetectTimer);
+    videoDetectTimer = null;
+  }
+  liveInFlight = false;
 }
 
 function captureAndSendLiveFrame() {
@@ -342,13 +356,91 @@ function captureAndSendLiveFrame() {
 }
 
 // =============================================================================
-// Single Image / Video Prediction
+// Single Image / Live Frame-by-Frame Video Prediction
 // =============================================================================
 async function runFilePrediction(file) {
-  const endpoint = file.type.startsWith("video/")
-    ? `${API_BASE_URL}/predict/video`
-    : `${API_BASE_URL}/predict/image`;
+  // For VIDEO files: play and run live frame-by-frame detection
+  if (file.type.startsWith("video/")) {
+    stopVideoDetection();
+    inputVideo.currentTime = 0;
+    inputVideo.muted = true;
+    inputVideo.controls = true;
+    await inputVideo.play();
 
+    previewStatusBadge.textContent = "Live video detecting...";
+    liveFeedBadge.textContent = "● VIDEO";
+    liveFeedBadge.classList.remove("hidden");
+
+    const sendVideoFrame = () => {
+      if (inputVideo.paused || inputVideo.ended) {
+        if (inputVideo.ended) {
+          stopVideoDetection();
+          liveFeedBadge.classList.add("hidden");
+          previewStatusBadge.textContent = "Video detection complete";
+        }
+        return;
+      }
+      if (liveInFlight || inputVideo.readyState < 2) return;
+
+      const vw = inputVideo.videoWidth || 640;
+      const vh = inputVideo.videoHeight || 360;
+      // Scale down slightly for faster CPU detection
+      const scale = Math.min(1, 640 / vw);
+      liveCaptureCanvas.width = Math.round(vw * scale);
+      liveCaptureCanvas.height = Math.round(vh * scale);
+      liveCaptureCtx.drawImage(
+        inputVideo,
+        0,
+        0,
+        liveCaptureCanvas.width,
+        liveCaptureCanvas.height
+      );
+
+      liveInFlight = true;
+      liveCaptureCanvas.toBlob(
+        async (blob) => {
+          if (!blob) {
+            liveInFlight = false;
+            return;
+          }
+          const formData = new FormData();
+          formData.append("file", blob, "video_frame.jpg");
+          formData.append("preprocess_fog", String(optPreprocess.checked));
+          formData.append("enable_ttc", String(optTtc.checked));
+          formData.append("segment_road", String(optRoadSeg.checked));
+
+          const t0 = performance.now();
+          try {
+            const res = await fetch(`${API_BASE_URL}/predict/image`, {
+              method: "POST",
+              body: formData
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            const roundtripMs = Math.round(performance.now() - t0);
+            apiStatusDot.classList.add("connected");
+            apiStatusText.textContent = "Connected (Live Model)";
+            applyPredictionResult(data, roundtripMs, false);
+          } catch (err) {
+            console.error("Video frame error:", err);
+            apiStatusDot.classList.remove("connected");
+            apiStatusText.textContent = "Backend Offline";
+          } finally {
+            liveInFlight = false;
+          }
+        },
+        "image/jpeg",
+        0.75
+      );
+    };
+
+    // Process frames continuously while the video plays
+    sendVideoFrame();
+    videoDetectTimer = setInterval(sendVideoFrame, 500);
+    return;
+  }
+
+  // For IMAGE files: single prediction
   const formData = new FormData();
   formData.append("file", file);
   formData.append("preprocess_fog", String(optPreprocess.checked));
@@ -359,19 +451,23 @@ async function runFilePrediction(file) {
   const t0 = performance.now();
 
   try {
-    const response = await fetch(endpoint, { method: "POST", body: formData });
+    const response = await fetch(`${API_BASE_URL}/predict/image`, {
+      method: "POST",
+      body: formData
+    });
     if (!response.ok) throw new Error(`Server returned HTTP ${response.status}`);
     const data = await response.json();
     const roundtripMs = Math.round(performance.now() - t0);
     apiStatusDot.classList.add("connected");
     apiStatusText.textContent = "Connected (Live Model)";
-    applyPredictionResult(data, roundtripMs, file.type.startsWith("video/"));
+    applyPredictionResult(data, roundtripMs, false);
   } catch (err) {
     console.error(err);
     apiStatusDot.classList.remove("connected");
     apiStatusText.textContent = "Backend Offline";
     previewStatusBadge.textContent = "API Error";
-    assessmentText.innerHTML = `<strong>Connection Error:</strong> Could not reach <code>${endpoint}</code>. Make sure your FastAPI server is running.`;
+    assessmentText.innerHTML =
+      "<strong>Connection Error:</strong> Could not reach <code>/predict/image</code>. Make sure your FastAPI server is running.";
   } finally {
     setLoading(false);
   }
@@ -463,10 +559,9 @@ function applyPredictionResult(data, roundtripMs, isVideo) {
   metricResolution.textContent = data.resolution || "--";
 
   // Bottom Assessment Banner
-  assessmentText.innerHTML = `<strong>Real-Time AI Assessment:</strong> ${
-    data.analysis || "Detection completed successfully."
-  }`;
-  if (!liveStream) {
+  assessmentText.innerHTML = `<strong>Real-Time AI Assessment:</strong> ${data.analysis || "Detection completed successfully."
+    }`;
+  if (!liveStream && !videoDetectTimer) {
     previewStatusBadge.textContent = "Detection complete";
   }
 }

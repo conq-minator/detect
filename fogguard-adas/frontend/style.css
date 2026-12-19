@@ -264,6 +264,25 @@ body {
   gap: 18px;
 }
 
+/* Top Hero Banner */
+.hero-banner {
+  width: 100%;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4), 0 0 24px rgba(0, 210, 255, 0.12);
+}
+
+.hero-banner-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 260px;
+  object-fit: cover;
+  object-position: center 55%;
+}
+
 .top-grid {
   display: grid;
   grid-template-columns: 320px 1fr;
