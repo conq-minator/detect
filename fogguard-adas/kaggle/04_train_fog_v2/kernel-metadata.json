@@ -1,0 +1,20 @@
+{
+  "id": "soumikbhuniya/fogguard-04-train-fog-v2",
+  "title": "fogguard-04-train-fog-v2",
+  "code_file": "train_fog_v2.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "cornelioac/dawn-machinelearning"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [
+    "soumikbhuniya/fogguard-01-prep-iddaw"
+  ],
+  "model_sources": []
+}

@@ -1,0 +1,24 @@
+name: Sync to Hugging Face Static Space
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "fogguard-adas/frontend/**"
+      - "fogguard-adas/models/*.onnx"
+      - "fogguard-adas/deploy_hf.py"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install huggingface_hub
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python fogguard-adas/deploy_hf.py

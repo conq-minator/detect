@@ -22,6 +22,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.onnx_infer import DualOnnxEngine
 
 SEG_ONNX_PATH = Path(os.getenv("SEG_MODEL_PATH", PROJECT_ROOT / "models" / "iddaw_seg_best.onnx"))
+V2_DET_ONNX_PATH = Path(os.getenv("V2_DET_MODEL_PATH", PROJECT_ROOT / "models" / "fog_det_v2_best.onnx"))
 POTHOLE_ONNX_PATH = Path(os.getenv("POTHOLE_MODEL_PATH", PROJECT_ROOT / "models" / "pothole_best.onnx"))
 
 _engine: DualOnnxEngine | None = None
@@ -50,6 +51,102 @@ def build_ego_lane_mask(height: int, width: int) -> np.ndarray:
     return mask
 
 
+def _box_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    area_a = max(1, a[2] - a[0]) * max(1, a[3] - a[1])
+    area_b = max(1, b[2] - b[0]) * max(1, b[3] - b[1])
+    return inter / max(float(area_a + area_b - inter), 1e-6)
+
+
+class TrajectoryTracker:
+    """Estimates closing speed (TTC), lateral pass-by vs collision trajectory, and safety score."""
+
+    def __init__(self):
+        self.prev_tracks: list[dict] = []
+        self.last_ts: float = 0.0
+        self.next_id: int = 1
+
+    def update(self, detections: list, frame_w: int, frame_h: int, now_ts: float) -> dict[int, dict]:
+        dt = now_ts - self.last_ts
+        if dt <= 0.02 or dt > 2.5:
+            self.prev_tracks = []
+            dt = 0.0
+        self.last_ts = now_ts
+
+        used_prev: set[int] = set()
+        new_tracks: list[dict] = []
+        motion_by_idx: dict[int, dict] = {}
+
+        for idx, det in enumerate(detections):
+            if det.label == "drivable_road":
+                continue
+            x1, y1, x2, y2 = det.box_xyxy
+            cx_norm = (x1 + x2) / (2.0 * max(float(frame_w), 1.0))
+            bh_norm = (y2 - y1) / max(float(frame_h), 1.0)
+
+            best_match = None
+            best_iou = 0.25
+            if dt > 0.0:
+                for p_idx, pt in enumerate(self.prev_tracks):
+                    if p_idx in used_prev or pt["label"] != det.label:
+                        continue
+                    iou = _box_iou(det.box_xyxy, pt["box"])
+                    if iou > best_iou:
+                        best_iou = iou
+                        best_match = (p_idx, pt)
+
+            if best_match is not None:
+                p_idx, pt = best_match
+                used_prev.add(p_idx)
+                tid = pt["id"]
+                dh_dt = (bh_norm - pt["bh_norm"]) / dt
+                dcx_dt = (cx_norm - pt["cx_norm"]) / dt
+                ema_dh = 0.55 * dh_dt + 0.45 * pt["ema_dh"]
+                ema_dcx = 0.55 * dcx_dt + 0.45 * pt["ema_dcx"]
+            else:
+                tid = self.next_id
+                self.next_id += 1
+                ema_dh = 0.0
+                ema_dcx = 0.0
+
+            ttc = None
+            if ema_dh > 0.015:
+                ttc = min(max(bh_norm / ema_dh, 0.2), 15.0)
+
+            horizon = min(ttc if ttc is not None else 1.2, 1.2)
+            cx_pred = cx_norm + ema_dcx * horizon
+            is_passing = (
+                abs(cx_pred - 0.5) > abs(cx_norm - 0.5) + 0.04
+                and abs(cx_pred - 0.5) > 0.24
+            )
+
+            track_rec = {
+                "id": tid,
+                "label": det.label,
+                "box": det.box_xyxy,
+                "cx_norm": cx_norm,
+                "bh_norm": bh_norm,
+                "ema_dh": ema_dh,
+                "ema_dcx": ema_dcx,
+            }
+            new_tracks.append(track_rec)
+            motion_by_idx[idx] = {
+                "tid": tid,
+                "ttc": ttc,
+                "cx_pred": cx_pred,
+                "is_passing": is_passing,
+                "approaching": ema_dh > 0.015,
+            }
+
+        self.prev_tracks = new_tracks
+        return motion_by_idx
+
+
+_tracker = TrajectoryTracker()
+
+
 def assess_object_risk(
     label: str,
     box_xyxy: tuple[int, int, int, int],
@@ -57,15 +154,15 @@ def assess_object_risk(
     ego_mask: np.ndarray,
     frame_h: int,
     frame_w: int,
-) -> tuple[str, bool]:
-    """Return (risk_level: GREEN|YELLOW|RED, in_ego_path: bool) from geometry + road overlap."""
+    motion: dict | None = None,
+) -> tuple[str, str]:
+    """Return (risk_level: GREEN|YELLOW|RED, motion_tag: HIT_RISK|PASSING|CAUTION|SAFE)."""
     x1, y1, x2, y2 = box_xyxy
     cx = (x1 + x2) / 2.0
     cx_norm = cx / max(float(frame_w), 1.0)
     y2_norm = y2 / max(float(frame_h), 1.0)
     bh_norm = (y2 - y1) / max(float(frame_h), 1.0)
 
-    # Ground-contact footprint (bottom 35% of box)
     foot_y1 = max(y1, int(y2 - 0.35 * (y2 - y1)))
     ego_roi = ego_mask[foot_y1:y2, x1:x2]
     road_roi = road_mask[foot_y1:y2, x1:x2]
@@ -74,28 +171,39 @@ def assess_object_risk(
     in_center = 0.26 <= cx_norm <= 0.74
     in_path = (in_ego_lane or on_road) and in_center
 
+    ttc = motion.get("ttc") if motion else None
+    is_passing = motion.get("is_passing", False) if motion else False
+    cx_pred = motion.get("cx_pred", cx_norm) if motion else cx_norm
+    pred_in_center = 0.28 <= cx_pred <= 0.72
+
+    if is_passing and bh_norm < 0.36:
+        return "GREEN", "PASSING"
+
     if label == "pothole":
         if in_path and y2_norm >= 0.78:
-            return "RED", True
+            return "RED", "BRAKE"
         if in_path and y2_norm >= 0.60:
-            return "YELLOW", True
-        return "GREEN", in_path
+            return "YELLOW", "CAUTION"
+        return "GREEN", "SAFE"
 
-    # Dynamic road users & vehicles: require BOTH proximity (y2) AND apparent size (bh)
     if label in ("person", "animal", "two_wheeler", "four_wheeler_heavy"):
+        if pred_in_center and ttc is not None and ttc < 2.2 and bh_norm >= 0.12:
+            return "RED", f"TTC {ttc:.1f}s"
         if in_path and ((y2_norm >= 0.80 and bh_norm >= 0.22) or bh_norm >= 0.34):
-            return "RED", True
+            return "RED", "BRAKE"
+        if pred_in_center and ttc is not None and ttc < 4.5 and bh_norm >= 0.08:
+            return "YELLOW", f"TTC {ttc:.1f}s"
         if in_path and ((y2_norm >= 0.70 and bh_norm >= 0.11) or bh_norm >= 0.18):
-            return "YELLOW", True
-        return "GREEN", in_path
+            return "YELLOW", "CAUTION"
+        return "GREEN", "SAFE"
 
-    # Roadside obstacles (poles, signs, barriers): only warn if directly blocking center ego-lane
-    strict_center = 0.32 <= cx_norm <= 0.68
-    if in_ego_lane and strict_center and y2_norm >= 0.84 and bh_norm >= 0.34:
-        return "RED", True
-    if in_ego_lane and strict_center and y2_norm >= 0.74 and bh_norm >= 0.20:
-        return "YELLOW", True
-    return "GREEN", False
+    # Roadside obstacles (poles, signs, barriers): threat only if directly in crash path
+    strict_center = 0.34 <= cx_norm <= 0.66
+    if in_ego_lane and strict_center and ((ttc is not None and ttc < 2.5) or (y2_norm >= 0.82 and bh_norm >= 0.32)):
+        return "RED", "HIT RISK"
+    if in_ego_lane and strict_center and y2_norm >= 0.72 and bh_norm >= 0.18:
+        return "YELLOW", "CAUTION"
+    return "GREEN", "SAFE"
 
 
 def get_engine() -> DualOnnxEngine:
@@ -104,6 +212,7 @@ def get_engine() -> DualOnnxEngine:
         _engine = DualOnnxEngine(
             seg_onnx_path=SEG_ONNX_PATH,
             pothole_onnx_path=POTHOLE_ONNX_PATH if POTHOLE_ONNX_PATH.exists() else None,
+            v2_det_onnx_path=V2_DET_ONNX_PATH if V2_DET_ONNX_PATH.exists() else None,
         )
     return _engine
 
@@ -202,13 +311,17 @@ def run_fogvision_inference(
     red_labels: list[str] = []
     yellow_labels: list[str] = []
 
-    for det in res.detections:
+    motion_map = _tracker.update(res.detections, w, h, time.monotonic()) if enable_ttc else {}
+
+    for idx, det in enumerate(res.detections):
         scores_by_class[det.label].append(det.conf)
         if det.label == "drivable_road":
             continue
 
         x1, y1, x2, y2 = det.box_xyxy
-        risk, in_path = assess_object_risk(det.label, det.box_xyxy, effective_road, ego_mask, h, w)
+        risk, risk_tag = assess_object_risk(
+            det.label, det.box_xyxy, effective_road, ego_mask, h, w, motion_map.get(idx)
+        )
         risk_counts[risk] += 1
         if risk == "RED":
             red_labels.append(det.label.replace("_", " "))
@@ -219,7 +332,6 @@ def run_fogvision_inference(
         box_thickness = 3 if risk == "RED" else (2 if risk == "YELLOW" else 1)
         cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), color, box_thickness)
 
-        risk_tag = "BRAKE" if risk == "RED" else ("CAUTION" if risk == "YELLOW" else "SAFE")
         label = f"{det.label.replace('_', ' ')} [{risk_tag}] {int(det.conf * 100)}%"
         (tw, th), _ = cv2.getTextSize(label, font, font_scale, thickness)
         ly1 = max(y1 - th - 6, 0)
@@ -266,6 +378,9 @@ def run_fogvision_inference(
 
     summary_classes = ", ".join(f"{d['count']} {d['class']}" for d in detections[:4])
 
+    vis_penalty = 15 if fog_severity == "Dense Fog" else (8 if fog_severity == "Moderate Fog" else 0)
+    safety_score = int(max(0, min(100, 100 - vis_penalty - risk_counts["RED"] * 35 - risk_counts["YELLOW"] * 15)))
+
     return {
         "annotated_image": encode_image_to_base64(annotated_frame),
         "fog_severity": fog_severity,
@@ -274,6 +389,7 @@ def run_fogvision_inference(
         "visibility_range": "Low visibility" if visibility_pct < 40 else "Moderate visibility",
         "hazard_level": hazard_level,
         "overall_risk": overall_risk,
+        "safety_score": safety_score,
         "risk_counts": risk_counts,
         "alert_triggered": alert_triggered,
         "alert_message": alert_msg,
@@ -281,7 +397,7 @@ def run_fogvision_inference(
         "resolution": f"{w} x {h}",
         "detections": detections,
         "analysis": (
-            f"{fog_severity} ({visibility_pct}% visibility). "
+            f"Safety Score: {safety_score}/100 | {fog_severity} ({visibility_pct}% visibility). "
             f"Risk: {risk_counts['RED']} Red, {risk_counts['YELLOW']} Yellow, {risk_counts['GREEN']} Green. "
             + (
                 f"Detected {summary_classes}."

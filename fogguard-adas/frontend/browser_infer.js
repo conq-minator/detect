@@ -12,6 +12,14 @@
     "roadside_obstacle",
   ];
 
+  const V2_CLASSES = [
+    "person",
+    "two_wheeler",
+    "four_wheeler_heavy",
+    "animal",
+    "roadside_obstacle",
+  ];
+
   const RISK_HEX = {
     GREEN: "#50dc64",
     YELLOW: "#ffd700",
@@ -19,6 +27,7 @@
   };
 
   let segSession = null;
+  let v2Session = null;
   let potSession = null;
   let loadingPromise = null;
 
@@ -38,11 +47,22 @@
       global.ort.env.wasm.wasmPaths =
         "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 
-      if (onStatus) onStatus("Loading Road/Obstacle ONNX (40 MB)...");
+      if (onStatus) onStatus("Loading Road Seg ONNX (40 MB)...");
       segSession = await global.ort.InferenceSession.create(
         resolveModelUrl("iddaw_seg_best.onnx"),
         { executionProviders: ["wasm"] }
       );
+
+      try {
+        if (onStatus) onStatus("Loading v2 Fog Hazard ONNX (38 MB)...");
+        v2Session = await global.ort.InferenceSession.create(
+          resolveModelUrl("fog_det_v2_best.onnx"),
+          { executionProviders: ["wasm"] }
+        );
+      } catch (e) {
+        console.warn("v2 hazard ONNX optional load skipped:", e);
+        v2Session = null;
+      }
 
       try {
         if (onStatus) onStatus("Loading Pothole ONNX (10 MB)...");
@@ -94,13 +114,69 @@
     return keep;
   }
 
-  function assessRisk(label, box, roadMask160, origW, origH) {
+  let prevTracks = [];
+  let lastTrackTs = 0;
+
+  function updateTracks(detections, origW, origH, nowMs) {
+    const dt = (nowMs - lastTrackTs) / 1000.0;
+    if (dt <= 0.02 || dt > 2.5) {
+      prevTracks = [];
+    }
+    lastTrackTs = nowMs;
+
+    const used = new Set();
+    const newTracks = [];
+    const motionMap = new Map();
+
+    detections.forEach((det, idx) => {
+      if (det.label === "drivable_road") return;
+      const [x1, y1, x2, y2] = det.box;
+      const cxNorm = (x1 + x2) / (2.0 * Math.max(origW, 1));
+      const bhNorm = (y2 - y1) / Math.max(origH, 1);
+
+      let bestIdx = -1;
+      let bestIou = 0.25;
+      if (dt > 0.02 && dt <= 2.5) {
+        prevTracks.forEach((pt, pIdx) => {
+          if (used.has(pIdx) || pt.label !== det.label) return;
+          const iou = iouXYXY(det.box, pt.box);
+          if (iou > bestIou) {
+            bestIou = iou;
+            bestIdx = pIdx;
+          }
+        });
+      }
+
+      let emaDh = 0;
+      let emaDcx = 0;
+      if (bestIdx >= 0) {
+        used.add(bestIdx);
+        const pt = prevTracks[bestIdx];
+        emaDh = 0.55 * ((bhNorm - pt.bhNorm) / dt) + 0.45 * pt.emaDh;
+        emaDcx = 0.55 * ((cxNorm - pt.cxNorm) / dt) + 0.45 * pt.emaDcx;
+      }
+
+      const ttc = emaDh > 0.015 ? Math.min(Math.max(bhNorm / emaDh, 0.2), 15.0) : null;
+      const horizon = Math.min(ttc !== null ? ttc : 1.2, 1.2);
+      const cxPred = cxNorm + emaDcx * horizon;
+      const isPassing =
+        Math.abs(cxPred - 0.5) > Math.abs(cxNorm - 0.5) + 0.04 &&
+        Math.abs(cxPred - 0.5) > 0.24;
+
+      newTracks.push({ label: det.label, box: det.box, cxNorm, bhNorm, emaDh, emaDcx });
+      motionMap.set(idx, { ttc, cxPred, isPassing });
+    });
+
+    prevTracks = newTracks;
+    return motionMap;
+  }
+
+  function assessRisk(label, box, roadMask160, origW, origH, motion) {
     const [x1, y1, x2, y2] = box;
     const cxNorm = (x1 + x2) / (2.0 * Math.max(origW, 1));
     const y2Norm = y2 / Math.max(origH, 1);
     const bhNorm = (y2 - y1) / Math.max(origH, 1);
 
-    // Calibrated ego-lane trapezoid overlap
     const footY = Math.min(origH - 1, Math.floor(y2 - 0.15 * (y2 - y1)));
     const footYNorm = footY / Math.max(origH, 1);
     let inEgo = false;
@@ -120,11 +196,18 @@
 
     const inCenter = cxNorm >= 0.26 && cxNorm <= 0.74;
     const inPath = (inEgo || onRoad) && inCenter;
+    const ttc = motion ? motion.ttc : null;
+    const cxPred = motion ? motion.cxPred : cxNorm;
+    const predCenter = cxPred >= 0.28 && cxPred <= 0.72;
+
+    if (motion && motion.isPassing && bhNorm < 0.36) {
+      return ["GREEN", "PASSING"];
+    }
 
     if (label === "pothole") {
-      if (inPath && y2Norm >= 0.78) return "RED";
-      if (inPath && y2Norm >= 0.60) return "YELLOW";
-      return "GREEN";
+      if (inPath && y2Norm >= 0.78) return ["RED", "BRAKE"];
+      if (inPath && y2Norm >= 0.60) return ["YELLOW", "CAUTION"];
+      return ["GREEN", "SAFE"];
     }
     if (
       label === "person" ||
@@ -132,14 +215,20 @@
       label === "two_wheeler" ||
       label === "four_wheeler_heavy"
     ) {
-      if (inPath && ((y2Norm >= 0.80 && bhNorm >= 0.22) || bhNorm >= 0.34)) return "RED";
-      if (inPath && ((y2Norm >= 0.70 && bhNorm >= 0.11) || bhNorm >= 0.18)) return "YELLOW";
-      return "GREEN";
+      if (predCenter && ttc !== null && ttc < 2.2 && bhNorm >= 0.12) return ["RED", `TTC ${ttc.toFixed(1)}s`];
+      if (inPath && ((y2Norm >= 0.80 && bhNorm >= 0.22) || bhNorm >= 0.34)) return ["RED", "BRAKE"];
+      if (predCenter && ttc !== null && ttc < 4.5 && bhNorm >= 0.08) return ["YELLOW", `TTC ${ttc.toFixed(1)}s`];
+      if (inPath && ((y2Norm >= 0.70 && bhNorm >= 0.11) || bhNorm >= 0.18)) return ["YELLOW", "CAUTION"];
+      return ["GREEN", "SAFE"];
     }
-    const strictCenter = cxNorm >= 0.32 && cxNorm <= 0.68;
-    if (inEgo && strictCenter && y2Norm >= 0.84 && bhNorm >= 0.34) return "RED";
-    if (inEgo && strictCenter && y2Norm >= 0.74 && bhNorm >= 0.20) return "YELLOW";
-    return "GREEN";
+    const strictCenter = cxNorm >= 0.34 && cxNorm <= 0.66;
+    if (inEgo && strictCenter && ((ttc !== null && ttc < 2.5) || (y2Norm >= 0.82 && bhNorm >= 0.32))) {
+      return ["RED", "HIT RISK"];
+    }
+    if (inEgo && strictCenter && y2Norm >= 0.72 && bhNorm >= 0.18) {
+      return ["YELLOW", "CAUTION"];
+    }
+    return ["GREEN", "SAFE"];
   }
 
   async function runBrowserInference(sourceEl, opts = {}, onStatus = null) {
@@ -262,6 +351,7 @@
     let hasRoadMask = false;
 
     for (let c = 0; c < 6; c++) {
+      if (v2Session && c !== 0) continue;
       const bucket = candByCls[c];
       if (bucket.boxes.length === 0) continue;
       const kept = nmsIndices(bucket.boxes, bucket.scores, 0.50);
@@ -304,6 +394,48 @@
             Math.min(origH, Math.round(b640[3] * sy)),
           ],
         });
+      }
+    }
+
+    // 1b. Run v2 dense-fog hazard detector if loaded
+    if (v2Session) {
+      const v2Feeds = {};
+      v2Feeds[v2Session.inputNames[0]] = inputTensor;
+      const v2Out = (await v2Session.run(v2Feeds))[v2Session.outputNames[0]].data;
+      const v2ByCls = Array.from({ length: 5 }, () => ({ boxes: [], scores: [] }));
+      for (let a = 0; a < numAnchors; a++) {
+        let bestC = 0;
+        let bestS = v2Out[4 * numAnchors + a];
+        for (let c = 1; c < 5; c++) {
+          const s = v2Out[(4 + c) * numAnchors + a];
+          if (s > bestS) {
+            bestS = s;
+            bestC = c;
+          }
+        }
+        if (bestS < confThresh) continue;
+        const cx = v2Out[0 * numAnchors + a];
+        const cy = v2Out[1 * numAnchors + a];
+        const bw = v2Out[2 * numAnchors + a];
+        const bh = v2Out[3 * numAnchors + a];
+        v2ByCls[bestC].boxes.push([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2]);
+        v2ByCls[bestC].scores.push(bestS);
+      }
+      for (let c = 0; c < 5; c++) {
+        if (v2ByCls[c].boxes.length === 0) continue;
+        for (const k of nmsIndices(v2ByCls[c].boxes, v2ByCls[c].scores, 0.50)) {
+          const b640 = v2ByCls[c].boxes[k];
+          detections.push({
+            label: V2_CLASSES[c],
+            conf: v2ByCls[c].scores[k],
+            box: [
+              Math.max(0, Math.round(b640[0] * sx)),
+              Math.max(0, Math.round(b640[1] * sy)),
+              Math.min(origW, Math.round(b640[2] * sx)),
+              Math.min(origH, Math.round(b640[3] * sy)),
+            ],
+          });
+        }
       }
     }
 
@@ -369,12 +501,22 @@
     const fontPx = Math.max(12, Math.min(18, Math.round(origW / 45)));
     outCtx.font = `600 ${fontPx}px Inter, sans-serif`;
 
-    for (const det of detections) {
+    const motionMap = enableTtc ? updateTracks(detections, origW, origH, performance.now()) : new Map();
+
+    for (let idx = 0; idx < detections.length; idx++) {
+      const det = detections[idx];
       if (!scoresByClass[det.label]) scoresByClass[det.label] = [];
       scoresByClass[det.label].push(det.conf);
       if (det.label === "drivable_road") continue;
 
-      const risk = assessRisk(det.label, det.box, hasRoadMask ? roadMask160 : null, origW, origH);
+      const [risk, tag] = assessRisk(
+        det.label,
+        det.box,
+        hasRoadMask ? roadMask160 : null,
+        origW,
+        origH,
+        motionMap.get(idx)
+      );
       riskCounts[risk]++;
       const cleanName = det.label.replace(/_/g, " ");
       if (risk === "RED") redLabels.add(cleanName);
@@ -386,7 +528,6 @@
       outCtx.lineWidth = risk === "RED" ? 3 : risk === "YELLOW" ? 2 : 1.5;
       outCtx.strokeRect(x1, y1, x2 - x1, y2 - y1);
 
-      const tag = risk === "RED" ? "BRAKE" : risk === "YELLOW" ? "CAUTION" : "SAFE";
       const text = `${cleanName} [${tag}] ${Math.round(det.conf * 100)}%`;
       const tw = outCtx.measureText(text).width + 10;
       const th = fontPx + 6;
@@ -415,6 +556,8 @@
       hazardLevel = "Elevated Risk — Mid-Range Hazard in Path";
     }
 
+    const visPen = fogSeverity === "Dense Fog" ? 15 : fogSeverity === "Moderate Fog" ? 8 : 0;
+    const safetyScore = Math.max(0, Math.min(100, 100 - visPen - riskCounts.RED * 35 - riskCounts.YELLOW * 15));
     const summaryStr = detSummary.slice(0, 4).map((d) => `${d.count} ${d.class}`).join(", ");
     return {
       annotated_image: outCanvas.toDataURL("image/jpeg", 0.88),
@@ -423,12 +566,13 @@
       visibility_pct: visibilityPct,
       visibility_range: visibilityPct < 40 ? "Low visibility" : "Moderate visibility",
       hazard_level: hazardLevel,
+      safety_score: safetyScore,
       alert_triggered: alertTriggered,
       alert_message: alertMsg,
       inference_ms: Math.round(performance.now() - t0),
       resolution: `${origW} x ${origH}`,
       detections: detSummary,
-      analysis: `${fogSeverity} (${visibilityPct}% visibility, Browser ONNX). Risk: ${riskCounts.RED} Red, ${riskCounts.YELLOW} Yellow, ${riskCounts.GREEN} Green. ${
+      analysis: `Safety Score: ${safetyScore}/100 | ${fogSeverity} (${visibilityPct}% visibility, Browser ONNX). Risk: ${riskCounts.RED} Red, ${riskCounts.YELLOW} Yellow, ${riskCounts.GREEN} Green. ${
         detSummary.length ? `Detected ${summaryStr}.` : "No hazards detected above 35% confidence."
       }`,
     };
