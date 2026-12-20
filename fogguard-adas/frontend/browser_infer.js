@@ -30,6 +30,13 @@
   let v2Session = null;
   let potSession = null;
   let loadingPromise = null;
+  const statusListeners = new Set();
+
+  function emitStatus(msg) {
+    statusListeners.forEach((fn) => {
+      try { fn(msg); } catch {}
+    });
+  }
 
   function resolveModelUrl(filename) {
     if (global.FOGVISION_MODEL_BASE) {
@@ -45,7 +52,14 @@
 
   async function ensureSessions(onStatus) {
     if (segSession) return;
-    if (loadingPromise) return loadingPromise;
+    if (onStatus) statusListeners.add(onStatus);
+    if (loadingPromise) {
+      try {
+        return await loadingPromise;
+      } finally {
+        if (onStatus) statusListeners.delete(onStatus);
+      }
+    }
 
     loadingPromise = (async () => {
       if (!global.ort) {
@@ -54,14 +68,14 @@
       global.ort.env.wasm.wasmPaths =
         "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 
-      if (onStatus) onStatus("Loading Road Seg ONNX (40 MB)...");
+      emitStatus("Loading Road Seg ONNX (40 MB)...");
       segSession = await global.ort.InferenceSession.create(
         resolveModelUrl("iddaw_seg_best.onnx"),
         { executionProviders: ["wasm"] }
       );
 
       try {
-        if (onStatus) onStatus("Loading v2 Fog Hazard ONNX (38 MB)...");
+        emitStatus("Loading v2 Fog Hazard ONNX (38 MB)...");
         v2Session = await global.ort.InferenceSession.create(
           resolveModelUrl("fog_det_v2_best.onnx"),
           { executionProviders: ["wasm"] }
@@ -72,7 +86,7 @@
       }
 
       try {
-        if (onStatus) onStatus("Loading Pothole ONNX (10 MB)...");
+        emitStatus("Loading Pothole ONNX (10 MB)...");
         potSession = await global.ort.InferenceSession.create(
           resolveModelUrl("pothole_best.onnx"),
           { executionProviders: ["wasm"] }
@@ -86,6 +100,7 @@
     try {
       await loadingPromise;
     } finally {
+      if (onStatus) statusListeners.delete(onStatus);
       loadingPromise = null;
     }
   }

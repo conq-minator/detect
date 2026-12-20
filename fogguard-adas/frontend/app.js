@@ -119,10 +119,26 @@ async function checkApiHealth() {
 
   backendOnline = false;
   if (window.FogVisionBrowser) {
-    apiStatusDot.classList.add("connected");
-    apiStatusText.textContent = window.location.hostname.endsWith(".github.io")
-      ? "HF ONNX Models (Ready)"
-      : "In-Browser ONNX (Ready)";
+    apiStatusDot.classList.remove("connected");
+    apiStatusText.textContent = "Preloading ONNX Models...";
+    window.FogVisionBrowser.ensureSessions((msg) => {
+      if (!backendOnline) apiStatusText.textContent = msg;
+    })
+      .then(() => {
+        if (!backendOnline) {
+          apiStatusDot.classList.add("connected");
+          apiStatusText.textContent = window.location.hostname.endsWith(".github.io")
+            ? "Models Ready (HF ONNX)"
+            : "Models Ready (ONNX)";
+        }
+      })
+      .catch((err) => {
+        console.warn("Model preload deferred:", err);
+        if (!backendOnline) {
+          apiStatusDot.classList.add("connected");
+          apiStatusText.textContent = "In-Browser ONNX (Ready)";
+        }
+      });
   } else {
     apiStatusDot.classList.remove("connected");
     apiStatusText.textContent = "Backend Offline";

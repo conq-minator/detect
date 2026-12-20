@@ -2,8 +2,9 @@
 
 **Real-Time Fog & Adverse-Weather Driving Hazard Warning System for Indian Roads**
 
-**Live Interactive Demo (HTTPS, Live Dashcam & Image/Video Upload):** https://antimony-sb-fogvision-adas.static.hf.space  
-**Hugging Face Space:** https://huggingface.co/spaces/antimony-sb/fogvision-adas
+**Live Interactive Demo (GitHub Pages — Connected to Hugging Face ONNX Models):** https://conq-minator.github.io/detect/  
+**Hugging Face Space (Model Host & Static Mirror):** https://huggingface.co/spaces/antimony-sb/fogvision-adas  
+**Direct Hugging Face Static URL:** https://antimony-sb-fogvision-adas.static.hf.space
 
 ---
 
@@ -78,7 +79,7 @@ All models were trained headlessly on **Kaggle (`GPU T4 x2`, AMP enabled)** via 
 
 - **AWS SAM CLI (`fogguard-adas/template.yaml`) + Mangum (`app.api.handler`):** Defines the serverless `FogVisionApiFunction` (`HttpApi`) for local AWS serverless execution (`sam local start-api`) with zero AWS account required, and ready for AWS Lambda container deployment.
 - **AWS CodeBuild (`fogguard-adas/buildspec.yml`) & AWS Amplify (`amplify.yml`):** Automated container build and static frontend hosting specifications included in the repository.
-- **Live Hosting (Free Tier):** Deployed on **Hugging Face Static Spaces** (`https://antimony-sb-fogvision-adas.static.hf.space`) with GitHub Actions auto-sync (`.github/workflows/deploy-hf.yml`). Also exposes `/robots.txt`, `/llms.txt`, and JSON-LD schema for AI agent discovery.
+- **GitHub Pages + Hugging Face Split Architecture (Free Tier):** Deployed on **GitHub Pages** (`https://conq-minator.github.io/detect/`) via GitHub Actions (`.github/workflows/deploy-pages.yml`) and connected directly to **Hugging Face Spaces** (`https://huggingface.co/spaces/antimony-sb/fogvision-adas`), which hosts the three `.onnx` models (`iddaw_seg_best.onnx`, `fog_det_v2_best.onnx`, `pothole_best.onnx`) over CORS. The GitHub Pages frontend automatically preloads the Hugging Face ONNX models on page load via `onnxruntime-web` (WebAssembly) so predictions run immediately on upload without any Hugging Face iframe wrapper, keeping the site readable by both humans and AI agents (`/robots.txt`, `/llms.txt`, and JSON-LD schema).
 
 ---
 
