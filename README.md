@@ -57,21 +57,50 @@ Heavy neural dehazing networks are too slow for affordable dashcams and edge lap
 
 ## 3. Architecture
 
-```text
-Live Dashcam / Video / Image / URL
-        │
-        ▼
-[LAB-Space CLAHE]  ──►  Contrast-boosted frame + visibility % estimate
-        │
-        ├──► [v1: iddaw_seg_best.onnx]  ──► drivable_road mask + two_wheeler + roadside_obstacle
-        ├──► [v2: fog_det_v2_best.onnx] ──► Dense-fog vehicles, persons, animals, obstacles
-        └──► [pothole_best.onnx]        ──► Fog/rain-obscured potholes
-                │
-                ▼
-[Class-Aware NMS + TrajectoryTracker]
-  ├─► Closing Speed (dh/dt) ──► Time-to-Collision (TTC)
-  ├─► Lateral Velocity (dcx/dt) ──► Collision Path vs. Passing By
-  └─► Road-Mask / Ego-Lane Overlap ──► GREEN (Safe) / YELLOW (Caution) / RED (Brake) + Safety Score (0-100)
+```mermaid
+flowchart TD
+    subgraph IN["1. Input & Hosting (GitHub Pages / FastAPI)"]
+        SRC["Dashcam / Live Camera / MP4 / Image / URL"]
+        CLAHE["LAB-Space CLAHE (~2 ms @ 640x640)\nL-channel contrast boost + Visibility %"]
+        SRC --> CLAHE
+    end
+
+    subgraph ONNX["2. Triple-ONNX Ensemble (Hugging Face CDN / Local — 352.6 MB RSS)"]
+        M1["v1: iddaw_seg_best.onnx\n(yolo26s-seg · 39.85 MB)\ndrivable_road mask (77.8%) + two_wheeler + obstacle"]
+        M2["v2: fog_det_v2_best.onnx\n(yolo26s · 36.39 MB)\nDense-fog vehicles, persons, animals"]
+        M3["Pothole: pothole_best.onnx\n(yolo26n · 9.40 MB)\nFog & rain-obscured potholes"]
+    end
+
+    subgraph TTC["3. Trajectory & Collision Risk Engine"]
+        NMS["Class-Aware NMS + TrajectoryTracker"]
+        DT["Closing Speed (dh/dt)\nTime-to-Collision (TTC)"]
+        LAT["Lateral Velocity (dcx/dt)\nCollision Path vs. Passing By"]
+        LANE["Road-Mask / Ego-Lane Overlap\nActive Driving Corridor Filter"]
+        NMS --> DT
+        NMS --> LAT
+        NMS --> LANE
+    end
+
+    subgraph OUT["4. Real-Time Driver Alerts & HUD"]
+        GREEN["GREEN [SAFE / PASSING]\nDistant or cross-lane traffic"]
+        YELLOW["YELLOW [CAUTION]\nMid-range hazard in path"]
+        RED["RED [BRAKE NOW]\nImminent crash risk + Audio Beep + Safety Score (0-100)"]
+    end
+
+    CLAHE --> M1
+    CLAHE --> M2
+    CLAHE --> M3
+    M1 --> NMS
+    M2 --> NMS
+    M3 --> NMS
+    DT --> OUT
+    LAT --> OUT
+    LANE --> OUT
+
+    style GREEN fill:#dcfce7,stroke:#16a34a,color:#14532d
+    style YELLOW fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    style RED fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    style CLAHE fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
 ```
 
 ---
