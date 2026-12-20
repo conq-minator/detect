@@ -32,6 +32,13 @@
   let loadingPromise = null;
 
   function resolveModelUrl(filename) {
+    if (global.FOGVISION_MODEL_BASE) {
+      return `${global.FOGVISION_MODEL_BASE.replace(/\/+$/, "")}/${filename}`;
+    }
+    // When hosted on GitHub Pages, stream ONNX weights from Hugging Face Space (CORS *)
+    if (global.location && global.location.hostname.endsWith(".github.io")) {
+      return `https://huggingface.co/spaces/antimony-sb/fogvision-adas/resolve/main/models/${filename}`;
+    }
     // Works both on HF Static Space (./models/...) and local dev
     return `./models/${filename}`;
   }

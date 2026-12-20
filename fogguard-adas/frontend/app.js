@@ -98,20 +98,31 @@ function init() {
 }
 
 async function checkApiHealth() {
-  try {
-    const res = await fetch(`${API_BASE_URL}/health`, { method: "GET" });
-    if (res.ok) {
-      backendOnline = true;
-      apiStatusDot.classList.add("connected");
-      apiStatusText.textContent = "Connected (Live Model)";
-      return;
-    }
-  } catch { }
+  const isLocalHost =
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "localhost";
+  const hasExplicitApi = Boolean(
+    window.FOGVISION_API_URL || _urlParamApi || localStorage.getItem("fogvision_api_url")
+  );
+
+  if (isLocalHost || hasExplicitApi) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/health`, { method: "GET" });
+      if (res.ok) {
+        backendOnline = true;
+        apiStatusDot.classList.add("connected");
+        apiStatusText.textContent = "Connected (Live Model)";
+        return;
+      }
+    } catch { }
+  }
 
   backendOnline = false;
   if (window.FogVisionBrowser) {
     apiStatusDot.classList.add("connected");
-    apiStatusText.textContent = "In-Browser ONNX (Ready)";
+    apiStatusText.textContent = window.location.hostname.endsWith(".github.io")
+      ? "HF ONNX Models (Ready)"
+      : "In-Browser ONNX (Ready)";
   } else {
     apiStatusDot.classList.remove("connected");
     apiStatusText.textContent = "Backend Offline";
