@@ -22,5 +22,5 @@ jobs:
           python-version: "3.12"
       - run: pip install huggingface_hub
       - env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN || vars.HF_TOKEN }}
         run: python fogguard-adas/deploy_hf.py

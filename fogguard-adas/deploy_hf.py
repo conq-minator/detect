@@ -22,7 +22,8 @@ short_description: Real-time foggy road hazard detection (ONNX Web)
 
 
 def main():
-    api = HfApi()
+    token = (os.getenv("HF_TOKEN") or "").strip() or None
+    api = HfApi(token=token)
     user_info = api.whoami()
     username = user_info["name"]
     repo_id = f"{username}/{SPACE_NAME}"
