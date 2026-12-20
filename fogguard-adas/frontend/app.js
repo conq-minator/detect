@@ -1,17 +1,27 @@
 // =============================================================================
 // FogVision ADAS — Frontend Controller (app.js)
 // =============================================================================
-// Points to your local FastAPI backend (or swap to AWS API Gateway URL later)
-const API_BASE_URL = "http://127.0.0.1:8000";
+// Points to your local FastAPI backend (or AWS Lambda Function URL via config.js / ?api=...)
+const _urlParamApi = new URLSearchParams(window.location.search).get("api");
+if (_urlParamApi) localStorage.setItem("fogvision_api_url", _urlParamApi);
+const _sameOrigin = window.location.protocol.startsWith("http") && window.location.port === "8000" ? window.location.origin : "";
+const API_BASE_URL = (
+  window.FOGVISION_API_URL ||
+  _urlParamApi ||
+  localStorage.getItem("fogvision_api_url") ||
+  _sameOrigin ||
+  "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
-// Yellow / Green / Blue glowing palette for the 6 IDDAW classes
+// Yellow / Green / Blue glowing palette for the 6 IDDAW classes + pothole
 const CLASS_META = [
   { key: "drivable_road", label: "drivable_road", color: "#00d2ff" },      // Glowing Blue
   { key: "four_wheeler_heavy", label: "four_wheeler_heavy", color: "#38bdf8" }, // Sky Blue
   { key: "person", label: "person", color: "#facc15" },                    // Glowing Yellow
   { key: "roadside_obstacle", label: "roadside_obstacle", color: "#f59e0b" }, // Amber Yellow
   { key: "two_wheeler", label: "two_wheeler", color: "#00f5a0" },          // Glowing Green
-  { key: "animal", label: "animal", color: "#34d399" }                     // Emerald Green
+  { key: "animal", label: "animal", color: "#34d399" },                    // Emerald Green
+  { key: "pothole", label: "pothole", color: "#fb7185" }                   // Rose Alert
 ];
 
 // DOM References
@@ -71,6 +81,7 @@ let currentObjectUrl = null;
 let liveStream = null;
 let liveTimer = null;
 let liveInFlight = false;
+let backendOnline = false;
 const liveCaptureCanvas = document.createElement("canvas");
 const liveCaptureCtx = liveCaptureCanvas.getContext("2d");
 
@@ -84,21 +95,21 @@ function init() {
 }
 
 async function checkApiHealth() {
-  if (!API_BASE_URL.trim()) {
-    apiStatusDot.classList.remove("connected");
-    apiStatusText.textContent = "API URL Not Set";
-    return;
-  }
-
   try {
     const res = await fetch(`${API_BASE_URL}/health`, { method: "GET" });
     if (res.ok) {
+      backendOnline = true;
       apiStatusDot.classList.add("connected");
       apiStatusText.textContent = "Connected (Live Model)";
-    } else {
-      throw new Error("Non-OK health response");
+      return;
     }
-  } catch {
+  } catch {}
+
+  backendOnline = false;
+  if (window.FogVisionBrowser) {
+    apiStatusDot.classList.add("connected");
+    apiStatusText.textContent = "In-Browser ONNX (Ready)";
+  } else {
     apiStatusDot.classList.remove("connected");
     apiStatusText.textContent = "Backend Offline";
   }
@@ -290,6 +301,37 @@ function stopLiveCamera() {
 function captureAndSendLiveFrame() {
   if (!liveStream || liveInFlight || inputVideo.readyState < 2) return;
 
+  if (!backendOnline && window.FogVisionBrowser) {
+    liveInFlight = true;
+    const t0 = performance.now();
+    window.FogVisionBrowser.runBrowserInference(
+      inputVideo,
+      {
+        preprocess_fog: optPreprocess.checked,
+        enable_ttc: optTtc.checked,
+        segment_road: optRoadSeg.checked
+      },
+      (msg) => {
+        apiStatusText.textContent = msg;
+      }
+    )
+      .then((data) => {
+        if (liveStream) {
+          applyPredictionResult(data, Math.round(performance.now() - t0), false);
+          previewStatusBadge.textContent = "Live detecting (ONNX)...";
+          apiStatusDot.classList.add("connected");
+          apiStatusText.textContent = "In-Browser ONNX (Live)";
+        }
+      })
+      .catch((err) => {
+        console.error("Browser ONNX live error:", err);
+      })
+      .finally(() => {
+        liveInFlight = false;
+      });
+    return;
+  }
+
   const vw = inputVideo.videoWidth || 640;
   const vh = inputVideo.videoHeight || 480;
   liveCaptureCanvas.width = vw;
@@ -345,6 +387,33 @@ function captureAndSendLiveFrame() {
 // Single Image / Video Prediction
 // =============================================================================
 async function runFilePrediction(file) {
+  if (!backendOnline && window.FogVisionBrowser) {
+    setLoading(true, "Loading in-browser ONNX models...");
+    const t0 = performance.now();
+    try {
+      const sourceEl = file.type.startsWith("video/") ? inputVideo : inputImage;
+      const data = await window.FogVisionBrowser.runBrowserInference(
+        sourceEl,
+        {
+          preprocess_fog: optPreprocess.checked,
+          enable_ttc: optTtc.checked,
+          segment_road: optRoadSeg.checked
+        },
+        (msg) => setLoading(true, msg)
+      );
+      apiStatusDot.classList.add("connected");
+      apiStatusText.textContent = "In-Browser ONNX (Ready)";
+      applyPredictionResult(data, Math.round(performance.now() - t0), false);
+    } catch (err) {
+      console.error(err);
+      previewStatusBadge.textContent = "ONNX Error";
+      assessmentText.innerHTML = `<strong>Browser ONNX Error:</strong> ${err.message}`;
+    } finally {
+      setLoading(false);
+    }
+    return;
+  }
+
   const endpoint = file.type.startsWith("video/")
     ? `${API_BASE_URL}/predict/video`
     : `${API_BASE_URL}/predict/image`;

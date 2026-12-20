@@ -1,0 +1,15 @@
+version: 1
+frontend:
+  phases:
+    build:
+      commands:
+        - |
+          if [ -n "$API_BASE_URL" ]; then
+            echo "window.FOGVISION_API_URL = \"${API_BASE_URL}\";" > fogguard-adas/frontend/config.js
+          fi
+  artifacts:
+    baseDirectory: fogguard-adas/frontend
+    files:
+      - '**/*'
+  cache:
+    paths: []
