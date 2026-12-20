@@ -248,6 +248,10 @@ def run_fogvision_inference(
     preprocess_fog: bool = True,
     enable_ttc: bool = True,
     segment_road: bool = True,
+    conf_thresh: float = 0.35,
+    show_obstacles: bool = True,
+    show_pedestrians: bool = True,
+    show_potholes: bool = True,
 ) -> dict:
     t0 = time.perf_counter()
     h, w = frame_bgr.shape[:2]
@@ -280,11 +284,12 @@ def run_fogvision_inference(
         hazard_level = "Clear Visibility"
 
     # 3. Dual ONNX inference (road/obstacle segmentation + pothole detection)
+    conf_val = float(max(0.15, min(0.85, conf_thresh)))
     engine = get_engine()
     res = engine.predict(
         processed,
-        conf_seg=0.35,
-        conf_pothole=0.35,
+        conf_seg=conf_val,
+        conf_pothole=conf_val,
         iou_thresh=0.50,
         build_road_mask=segment_road,
     )
@@ -310,23 +315,43 @@ def run_fogvision_inference(
     risk_counts = {"RED": 0, "YELLOW": 0, "GREEN": 0}
     red_labels: list[str] = []
     yellow_labels: list[str] = []
+    hazard_items: list[dict] = []
 
     motion_map = _tracker.update(res.detections, w, h, time.monotonic()) if enable_ttc else {}
 
     for idx, det in enumerate(res.detections):
-        scores_by_class[det.label].append(det.conf)
         if det.label == "drivable_road":
+            scores_by_class[det.label].append(det.conf)
+            continue
+        if det.label == "person" and not show_pedestrians:
+            continue
+        if det.label == "pothole" and not show_potholes:
+            continue
+        if det.label in ("roadside_obstacle", "four_wheeler_heavy", "two_wheeler", "animal") and not show_obstacles:
             continue
 
+        scores_by_class[det.label].append(det.conf)
         x1, y1, x2, y2 = det.box_xyxy
+        motion = motion_map.get(idx)
         risk, risk_tag = assess_object_risk(
-            det.label, det.box_xyxy, effective_road, ego_mask, h, w, motion_map.get(idx)
+            det.label, det.box_xyxy, effective_road, ego_mask, h, w, motion
         )
         risk_counts[risk] += 1
         if risk == "RED":
             red_labels.append(det.label.replace("_", " "))
         elif risk == "YELLOW":
             yellow_labels.append(det.label.replace("_", " "))
+
+        y2_norm = y2 / max(float(h), 1.0)
+        est_dist_m = int(round(max(4.0, (1.05 - min(y2_norm, 0.98)) * 95.0)))
+        hazard_items.append({
+            "class": det.label,
+            "confidence": round(det.conf, 2),
+            "risk": risk,
+            "tag": risk_tag,
+            "ttc_sec": round(motion["ttc"], 1) if (motion and motion.get("ttc")) else None,
+            "distance_m": est_dist_m,
+        })
 
         color = RISK_COLORS[risk]
         box_thickness = 3 if risk == "RED" else (2 if risk == "YELLOW" else 1)
@@ -380,29 +405,34 @@ def run_fogvision_inference(
 
     vis_penalty = 15 if fog_severity == "Dense Fog" else (8 if fog_severity == "Moderate Fog" else 0)
     safety_score = int(max(0, min(100, 100 - vis_penalty - risk_counts["RED"] * 35 - risk_counts["YELLOW"] * 15)))
+    visibility_meters = int(round(18 + (visibility_pct / 100.0) * 182))
+    risk_order = {"RED": 0, "YELLOW": 1, "GREEN": 2}
+    hazard_items.sort(key=lambda item: (risk_order[item["risk"]], -item["confidence"]))
 
     return {
         "annotated_image": encode_image_to_base64(annotated_frame),
         "fog_severity": fog_severity,
         "severity_pct": severity_pct,
         "visibility_pct": visibility_pct,
+        "visibility_meters": visibility_meters,
         "visibility_range": "Low visibility" if visibility_pct < 40 else "Moderate visibility",
         "hazard_level": hazard_level,
         "overall_risk": overall_risk,
         "safety_score": safety_score,
         "risk_counts": risk_counts,
+        "hazard_items": hazard_items[:16],
         "alert_triggered": alert_triggered,
         "alert_message": alert_msg,
         "inference_ms": inference_ms,
         "resolution": f"{w} x {h}",
         "detections": detections,
         "analysis": (
-            f"Safety Score: {safety_score}/100 | {fog_severity} ({visibility_pct}% visibility). "
+            f"Safety Score: {safety_score}/100 | {fog_severity} ({visibility_pct}% / ~{visibility_meters}m visibility). "
             f"Risk: {risk_counts['RED']} Red, {risk_counts['YELLOW']} Yellow, {risk_counts['GREEN']} Green. "
             + (
                 f"Detected {summary_classes}."
                 if detections
-                else "No hazards detected above 35% confidence."
+                else f"No hazards detected above {int(conf_val * 100)}% confidence."
             )
         ),
     }
@@ -414,13 +444,19 @@ async def predict_image(
     preprocess_fog: bool = Form(True),
     enable_ttc: bool = Form(True),
     segment_road: bool = Form(True),
+    conf: float = Form(0.35),
+    show_obstacles: bool = Form(True),
+    show_pedestrians: bool = Form(True),
+    show_potholes: bool = Form(True),
 ):
     raw_bytes = await file.read()
     arr = np.frombuffer(raw_bytes, np.uint8)
     frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if frame is None:
         raise HTTPException(status_code=400, detail="Invalid image file")
-    return run_fogvision_inference(frame, preprocess_fog, enable_ttc, segment_road)
+    return run_fogvision_inference(
+        frame, preprocess_fog, enable_ttc, segment_road, conf, show_obstacles, show_pedestrians, show_potholes
+    )
 
 
 @app.post("/predict/video")

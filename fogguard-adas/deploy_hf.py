@@ -48,7 +48,9 @@ def main():
         for f in (PROJECT_DIR / "models").glob("*.onnx"):
             shutil.copy2(f, stage / "models" / f.name)
 
-        readme_body = (PROJECT_DIR / "README.md").read_text(encoding="utf-8")
+        root_readme = PROJECT_DIR.parent / "README.md"
+        readme_src = root_readme if root_readme.exists() else (PROJECT_DIR / "README.md")
+        readme_body = readme_src.read_text(encoding="utf-8")
         (stage / "README.md").write_text(SPACE_README_HEADER + readme_body, encoding="utf-8")
 
         print("Uploading Static Space files + ONNX weights to Hugging Face...")

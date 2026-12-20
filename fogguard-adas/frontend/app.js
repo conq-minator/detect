@@ -61,6 +61,8 @@ const outputVideo = document.getElementById("outputVideo");
 const outputVisibilityPill = document.getElementById("outputVisibilityPill");
 const collisionOverlay = document.getElementById("collisionOverlay");
 const loaderOverlay = document.getElementById("loaderOverlay");
+const loaderBlurBg = document.getElementById("loaderBlurBg");
+const loaderStatusText = document.getElementById("loaderStatusText");
 
 const fogLevelText = document.getElementById("fogLevelText");
 const fogSeveritySub = document.getElementById("fogSeveritySub");
@@ -659,11 +661,37 @@ function renderConfidenceRows(detections) {
   }).join("");
 }
 
-function setLoading(isLoading, message = "Processing frame...") {
-  loaderOverlay.classList.toggle("hidden", !isLoading);
-  const label = loaderOverlay.querySelector("span");
-  if (label) label.textContent = message;
-  if (isLoading) previewStatusBadge.textContent = "Processing...";
+let loaderClearTimer = null;
+
+function setLoading(isLoading, message = "Clearing fog & detecting hazards...") {
+  if (loaderClearTimer) {
+    clearTimeout(loaderClearTimer);
+    loaderClearTimer = null;
+  }
+
+  if (isLoading) {
+    if (loaderBlurBg) {
+      if (!inputImage.classList.contains("hidden") && inputImage.src) {
+        loaderBlurBg.src = inputImage.src;
+        loaderBlurBg.classList.remove("hidden");
+      } else {
+        loaderBlurBg.removeAttribute("src");
+        loaderBlurBg.classList.add("hidden");
+      }
+    }
+    outputEmpty.classList.add("hidden");
+    loaderOverlay.classList.remove("is-clearing");
+    loaderOverlay.classList.remove("hidden");
+    if (loaderStatusText) loaderStatusText.textContent = message;
+    previewStatusBadge.textContent = "Processing...";
+  } else {
+    loaderOverlay.classList.add("is-clearing");
+    loaderClearTimer = setTimeout(() => {
+      loaderOverlay.classList.add("hidden");
+      loaderOverlay.classList.remove("is-clearing");
+      loaderClearTimer = null;
+    }, 350);
+  }
 }
 
 init();
