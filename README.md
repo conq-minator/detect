@@ -16,7 +16,7 @@ A real-time foggy and adverse-weather driving hazard warning system for Indian r
 ![OpenCV](https://img.shields.io/badge/OpenCV-LAB--CLAHE_~2ms-5C3EE8?style=flat&logo=opencv&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Python-009688?style=flat&logo=fastapi&logoColor=white)
 ![Kaggle](https://img.shields.io/badge/Kaggle-GPU_T4_x2-20BEFF?style=flat&logo=kaggle&logoColor=white)
-![AWS](https://img.shields.io/badge/AWS-SAM_CLI_+_Amplify-FF9900?style=flat&logo=amazonaws&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS-SAM_CLI-FF9900?style=flat&logo=amazonaws&logoColor=white)
 ![GitHub Pages](https://img.shields.io/badge/GitHub_Pages-Live_Frontend-181717?style=flat&logo=github&logoColor=white)
 
 </div>
@@ -134,7 +134,7 @@ All models were trained headlessly on **Kaggle (`GPU T4 x2`, AMP enabled)** via 
 ## 5. AWS Tooling & Deployment
 
 - **AWS SAM CLI (`fogguard-adas/template.yaml`) + Mangum (`app.api.handler`):** Defines the serverless `FogVisionApiFunction` (`HttpApi`) for local AWS serverless execution (`sam local start-api`) with zero AWS account required, and ready for AWS Lambda container deployment.
-- **AWS CodeBuild (`fogguard-adas/buildspec.yml`) & AWS Amplify (`amplify.yml`):** Automated container build and static frontend hosting specifications included in the repository.
+- **AWS CodeBuild (`fogguard-adas/buildspec.yml`):** Automated container build specification included in the repository alongside AWS SAM CLI (`template.yaml`).
 - **GitHub Pages + Hugging Face Split Architecture (Free Tier):** Deployed on **GitHub Pages** (`https://conq-minator.github.io/detect/`) via GitHub Actions (`.github/workflows/deploy-pages.yml`) and connected directly to **Hugging Face Spaces** (`https://huggingface.co/spaces/antimony-sb/fogvision-adas`), which hosts the three `.onnx` models (`iddaw_seg_best.onnx`, `fog_det_v2_best.onnx`, `pothole_best.onnx`) over CORS. The GitHub Pages frontend automatically preloads the Hugging Face ONNX models on page load via `onnxruntime-web` (WebAssembly) so predictions run immediately on upload without any Hugging Face iframe wrapper, keeping the site readable by both humans and AI agents (`/robots.txt`, `/llms.txt`, and JSON-LD schema).
 
 ---
