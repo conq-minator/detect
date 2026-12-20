@@ -1,12 +1,14 @@
 name: Sync to Hugging Face Static Space
 
 on:
+  workflow_dispatch:
   push:
     branches: [master, main]
     paths:
       - "fogguard-adas/frontend/**"
       - "fogguard-adas/models/*.onnx"
       - "fogguard-adas/deploy_hf.py"
+      - "fogguard-adas/README.md"
 
 jobs:
   deploy:
