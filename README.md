@@ -1,11 +1,27 @@
+<div align="center">
+
 # FogVision ADAS (FogGuard ADAS)
 
-**Real-Time Fog & Adverse-Weather Driving Hazard Warning System for Indian Roads**
+### See Through Winter Fog. Act in Milliseconds.
 
-**Live Interactive Demo (GitHub Pages — Connected to Hugging Face ONNX Models):** https://conq-minator.github.io/detect/  
-**YouTube Video Demo:** https://youtu.be/O4SYTcAtMqY?si=uOkeqy_ht62YzJzN  
-**Hugging Face Space (Model Host & Static Mirror):** https://huggingface.co/spaces/antimony-sb/fogvision-adas  
-**Direct Hugging Face Static URL:** https://antimony-sb-fogvision-adas.static.hf.space
+A real-time foggy and adverse-weather driving hazard warning system for Indian roads that pairs ~2 ms OpenCV LAB-space CLAHE contrast enhancement with a 3-model YOLO26 ONNX ensemble (`352.6 MB` peak RSS) to segment drivable roads (`77.8%` reliable), detect vehicles, two-wheelers, pedestrians, and potholes, and trigger closing-speed Green / Yellow / Red collision alerts.
+
+### 🔗 **Live demo →** https://conq-minator.github.io/detect/
+
+🎥 **Video demo →** https://youtu.be/O4SYTcAtMqY?si=uOkeqy_ht62YzJzN  
+🤗 **Hugging Face (ONNX Host) →** https://huggingface.co/spaces/antimony-sb/fogvision-adas · [Direct Mirror](https://antimony-sb-fogvision-adas.static.hf.space)
+
+![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-352.6_MB_RSS-005CED?style=flat&logo=onnx&logoColor=white)
+![YOLO26](https://img.shields.io/badge/YOLO26-Seg_+_Fog_+_Pothole-111827?style=flat&logo=ultralytics&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-LAB--CLAHE_~2ms-5C3EE8?style=flat&logo=opencv&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Python-009688?style=flat&logo=fastapi&logoColor=white)
+![Kaggle](https://img.shields.io/badge/Kaggle-GPU_T4_x2-20BEFF?style=flat&logo=kaggle&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS-SAM_CLI_+_Amplify-FF9900?style=flat&logo=amazonaws&logoColor=white)
+![GitHub Pages](https://img.shields.io/badge/GitHub_Pages-Live_Frontend-181717?style=flat&logo=github&logoColor=white)
+
+</div>
+
+> **Quick test (10 seconds):** open [**conq-minator.github.io/detect**](https://conq-minator.github.io/detect/), drag & drop a foggy road image (or click **Start Live Camera**), and click **Run FogVision Detection** to see drivable-road segmentation, TTC hazard alerts, and your 0–100 Safety Score.
 
 ---
 
