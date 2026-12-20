@@ -41,10 +41,8 @@ def main():
         stage = Path(tmp)
         (stage / "models").mkdir()
 
-        # Copy all frontend assets to Space root
-        for f in (PROJECT_DIR / "frontend").iterdir():
-            if f.is_file():
-                shutil.copy2(f, stage / f.name)
+        # Copy all frontend files and subdirectories (e.g. assets/) to Space root
+        shutil.copytree(PROJECT_DIR / "frontend", stage, dirs_exist_ok=True)
 
         # Copy ONNX models into ./models/ for in-browser onnxruntime-web inference
         for f in (PROJECT_DIR / "models").glob("*.onnx"):
