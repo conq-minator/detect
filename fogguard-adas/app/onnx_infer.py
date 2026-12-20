@@ -102,7 +102,7 @@ class DualOnnxEngine:
         detections: list[OnnxDetection] = []
         road_coeffs: list[tuple[np.ndarray, np.ndarray]] = []
 
-        # --- 1. Road Segmentation (and fallback hazards if v2 is absent) ---
+        # --- 1. v1 Road Segmentation + Indian Two-Wheeler / Obstacle / Fallback ---
         out0, out1 = self.seg_sess.run(None, {self.seg_input: inp})
         preds = out0[0].T  # (8400, 42)
         boxes_xywh = preds[:, :4]
@@ -112,6 +112,9 @@ class DualOnnxEngine:
         cls_ids = np.argmax(cls_scores, axis=1)
         confs = cls_scores[np.arange(len(preds)), cls_ids]
         valid = confs >= conf_seg
+
+        by_label_boxes: dict[str, list[list[float]]] = {}
+        by_label_scores: dict[str, list[float]] = {}
 
         if np.any(valid):
             v_boxes = boxes_xywh[valid]
@@ -127,8 +130,11 @@ class DualOnnxEngine:
                 ]
             )
             for cid in np.unique(v_cls):
-                if self.v2_sess is not None and int(cid) != 0:
-                    continue  # Use v2 for hazards; keep v1 for drivable_road
+                lbl = SEG_CLASS_NAMES[int(cid)]
+                # When v2 is active, rely on v2 for four_wheeler_heavy (much stronger in dense fog),
+                # while keeping v1 for drivable_road, two_wheeler, roadside_obstacle, person, animal.
+                if self.v2_sess is not None and int(cid) == 4:
+                    continue
                 idxs = np.where(v_cls == cid)[0]
                 ltwh = [
                     [float(v_xyxy[i, 0]), float(v_xyxy[i, 1]), float(v_boxes[i, 2]), float(v_boxes[i, 3])]
@@ -141,20 +147,24 @@ class DualOnnxEngine:
                 for k in np.array(keep).flatten():
                     src_i = idxs[k]
                     bx1, by1, bx2, by2 = v_xyxy[src_i]
-                    x1 = max(0, min(orig_w - 1, int(round(bx1 * sx))))
-                    y1 = max(0, min(orig_h - 1, int(round(by1 * sy))))
-                    x2 = max(x1 + 1, min(orig_w, int(round(bx2 * sx))))
-                    y2 = max(y1 + 1, min(orig_h, int(round(by2 * sy))))
-                    detections.append(
-                        OnnxDetection(
-                            cls_id=int(cid),
-                            label=SEG_CLASS_NAMES[int(cid)],
-                            conf=float(v_confs[src_i]),
-                            box_xyxy=(x1, y1, x2, y2),
+                    if int(cid) == 0:
+                        x1 = max(0, min(orig_w - 1, int(round(bx1 * sx))))
+                        y1 = max(0, min(orig_h - 1, int(round(by1 * sy))))
+                        x2 = max(x1 + 1, min(orig_w, int(round(bx2 * sx))))
+                        y2 = max(y1 + 1, min(orig_h, int(round(by2 * sy))))
+                        detections.append(
+                            OnnxDetection(
+                                cls_id=0,
+                                label="drivable_road",
+                                conf=float(v_confs[src_i]),
+                                box_xyxy=(x1, y1, x2, y2),
+                            )
                         )
-                    )
-                    if int(cid) == 0 and build_road_mask:
-                        road_coeffs.append((v_coeffs[src_i], v_xyxy[src_i]))
+                        if build_road_mask:
+                            road_coeffs.append((v_coeffs[src_i], v_xyxy[src_i]))
+                    else:
+                        by_label_boxes.setdefault(lbl, []).append([float(bx1), float(by1), float(bx2), float(by2)])
+                        by_label_scores.setdefault(lbl, []).append(float(v_confs[src_i]))
 
         road_mask = None
         if build_road_mask and road_coeffs:
@@ -173,7 +183,7 @@ class DualOnnxEngine:
                 combined = np.maximum(combined, (full_m > 0.5).astype(np.uint8))
             road_mask = combined
 
-        # --- 2. v2 Dense-Fog Hazard Detector (DAWN + Foggy IDD-AW) ---
+        # --- 2. v2 Dense-Fog Hazard Detector (merged with v1 via class-aware NMS) ---
         if self.v2_sess is not None:
             v2_out = self.v2_sess.run(None, {self.v2_input: inp})[0]
             v2_preds = v2_out[0].T  # (8400, 9): 4 box + 5 classes
@@ -195,30 +205,35 @@ class DualOnnxEngine:
                     ]
                 )
                 for cid in np.unique(vc):
+                    lbl = V2_CLASS_NAMES[int(cid)]
                     idxs = np.where(vc == cid)[0]
-                    ltwh = [
-                        [float(v_xyxy[i, 0]), float(v_xyxy[i, 1]), float(vb[i, 2]), float(vb[i, 3])]
-                        for i in idxs
-                    ]
-                    scores_c = [float(vcf[i]) for i in idxs]
-                    keep = cv2.dnn.NMSBoxes(ltwh, scores_c, conf_seg, iou_thresh)
-                    if len(keep) == 0:
-                        continue
-                    for k in np.array(keep).flatten():
-                        src_i = idxs[k]
+                    for src_i in idxs:
                         bx1, by1, bx2, by2 = v_xyxy[src_i]
-                        x1 = max(0, min(orig_w - 1, int(round(bx1 * sx))))
-                        y1 = max(0, min(orig_h - 1, int(round(by1 * sy))))
-                        x2 = max(x1 + 1, min(orig_w, int(round(bx2 * sx))))
-                        y2 = max(y1 + 1, min(orig_h, int(round(by2 * sy))))
-                        detections.append(
-                            OnnxDetection(
-                                cls_id=int(cid),
-                                label=V2_CLASS_NAMES[int(cid)],
-                                conf=float(vcf[src_i]),
-                                box_xyxy=(x1, y1, x2, y2),
-                            )
-                        )
+                        by_label_boxes.setdefault(lbl, []).append([float(bx1), float(by1), float(bx2), float(by2)])
+                        by_label_scores.setdefault(lbl, []).append(float(vcf[src_i]))
+
+        # Run final NMS per hazard label across merged v1 + v2 candidates
+        for lbl, boxes_list in by_label_boxes.items():
+            scores_list = by_label_scores[lbl]
+            ltwh = [[b[0], b[1], b[2] - b[0], b[3] - b[1]] for b in boxes_list]
+            keep = cv2.dnn.NMSBoxes(ltwh, scores_list, conf_seg, iou_thresh)
+            if len(keep) == 0:
+                continue
+            cls_id_out = SEG_CLASS_NAMES.index(lbl) if lbl in SEG_CLASS_NAMES else 99
+            for k in np.array(keep).flatten():
+                bx1, by1, bx2, by2 = boxes_list[k]
+                x1 = max(0, min(orig_w - 1, int(round(bx1 * sx))))
+                y1 = max(0, min(orig_h - 1, int(round(by1 * sy))))
+                x2 = max(x1 + 1, min(orig_w, int(round(bx2 * sx))))
+                y2 = max(y1 + 1, min(orig_h, int(round(by2 * sy))))
+                detections.append(
+                    OnnxDetection(
+                        cls_id=cls_id_out,
+                        label=lbl,
+                        conf=float(scores_list[k]),
+                        box_xyxy=(x1, y1, x2, y2),
+                    )
+                )
 
         # --- 3. Fog Pothole Detection ---
         if self.pot_sess is not None:

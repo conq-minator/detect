@@ -29,6 +29,9 @@ runs/
 *.mov
 *.mkv
 
+# Local test images (do not push)
+Test Images/
+
 # OS / IDE files
 .DS_Store
 Thumbs.db

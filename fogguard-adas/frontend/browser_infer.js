@@ -350,8 +350,17 @@
     const roadMask160 = new Uint8Array(160 * 160);
     let hasRoadMask = false;
 
+    const byLabel = {};
+    const addCand = (lbl, box640, conf) => {
+      if (!byLabel[lbl]) byLabel[lbl] = { boxes: [], scores: [] };
+      byLabel[lbl].boxes.push(box640);
+      byLabel[lbl].scores.push(conf);
+    };
+
     for (let c = 0; c < 6; c++) {
-      if (v2Session && c !== 0) continue;
+      // Keep v1 for drivable_road, two_wheeler, roadside_obstacle, person, animal;
+      // defer four_wheeler_heavy to v2 when loaded (far better in dense fog).
+      if (v2Session && c === 4) continue;
       const bucket = candByCls[c];
       if (bucket.boxes.length === 0) continue;
       const kept = nmsIndices(bucket.boxes, bucket.scores, 0.50);
@@ -360,49 +369,51 @@
         const conf = bucket.scores[k];
         const anchorIdx = bucket.indices[k];
 
-        if (c === 0 && segmentRoad) {
-          hasRoadMask = true;
-          const coeffs = new Float32Array(32);
-          for (let m = 0; m < 32; m++) {
-            coeffs[m] = out0[(10 + m) * numAnchors + anchorIdx];
-          }
-          const px1 = Math.max(0, Math.floor(b640[0] / 4));
-          const py1 = Math.max(0, Math.floor(b640[1] / 4));
-          const px2 = Math.min(160, Math.ceil(b640[2] / 4));
-          const py2 = Math.min(160, Math.ceil(b640[3] / 4));
-          for (let y = py1; y < py2; y++) {
-            for (let x = px1; x < px2; x++) {
-              let dot = 0;
-              const pix = y * 160 + x;
-              for (let m = 0; m < 32; m++) {
-                dot += coeffs[m] * out1[m * 25600 + pix];
-              }
-              if (1.0 / (1.0 + Math.exp(-Math.max(-30, Math.min(30, dot)))) > 0.5) {
-                roadMask160[pix] = 1;
+        if (c === 0) {
+          if (segmentRoad) {
+            hasRoadMask = true;
+            const coeffs = new Float32Array(32);
+            for (let m = 0; m < 32; m++) {
+              coeffs[m] = out0[(10 + m) * numAnchors + anchorIdx];
+            }
+            const px1 = Math.max(0, Math.floor(b640[0] / 4));
+            const py1 = Math.max(0, Math.floor(b640[1] / 4));
+            const px2 = Math.min(160, Math.ceil(b640[2] / 4));
+            const py2 = Math.min(160, Math.ceil(b640[3] / 4));
+            for (let y = py1; y < py2; y++) {
+              for (let x = px1; x < px2; x++) {
+                let dot = 0;
+                const pix = y * 160 + x;
+                for (let m = 0; m < 32; m++) {
+                  dot += coeffs[m] * out1[m * 25600 + pix];
+                }
+                if (1.0 / (1.0 + Math.exp(-Math.max(-30, Math.min(30, dot)))) > 0.5) {
+                  roadMask160[pix] = 1;
+                }
               }
             }
           }
+          detections.push({
+            label: "drivable_road",
+            conf,
+            box: [
+              Math.max(0, Math.round(b640[0] * sx)),
+              Math.max(0, Math.round(b640[1] * sy)),
+              Math.min(origW, Math.round(b640[2] * sx)),
+              Math.min(origH, Math.round(b640[3] * sy)),
+            ],
+          });
+        } else {
+          addCand(SEG_CLASSES[c], b640, conf);
         }
-
-        detections.push({
-          label: SEG_CLASSES[c],
-          conf,
-          box: [
-            Math.max(0, Math.round(b640[0] * sx)),
-            Math.max(0, Math.round(b640[1] * sy)),
-            Math.min(origW, Math.round(b640[2] * sx)),
-            Math.min(origH, Math.round(b640[3] * sy)),
-          ],
-        });
       }
     }
 
-    // 1b. Run v2 dense-fog hazard detector if loaded
+    // 1b. Run v2 dense-fog hazard detector and merge with v1 via per-label NMS
     if (v2Session) {
       const v2Feeds = {};
       v2Feeds[v2Session.inputNames[0]] = inputTensor;
       const v2Out = (await v2Session.run(v2Feeds))[v2Session.outputNames[0]].data;
-      const v2ByCls = Array.from({ length: 5 }, () => ({ boxes: [], scores: [] }));
       for (let a = 0; a < numAnchors; a++) {
         let bestC = 0;
         let bestS = v2Out[4 * numAnchors + a];
@@ -418,24 +429,23 @@
         const cy = v2Out[1 * numAnchors + a];
         const bw = v2Out[2 * numAnchors + a];
         const bh = v2Out[3 * numAnchors + a];
-        v2ByCls[bestC].boxes.push([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2]);
-        v2ByCls[bestC].scores.push(bestS);
+        addCand(V2_CLASSES[bestC], [cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], bestS);
       }
-      for (let c = 0; c < 5; c++) {
-        if (v2ByCls[c].boxes.length === 0) continue;
-        for (const k of nmsIndices(v2ByCls[c].boxes, v2ByCls[c].scores, 0.50)) {
-          const b640 = v2ByCls[c].boxes[k];
-          detections.push({
-            label: V2_CLASSES[c],
-            conf: v2ByCls[c].scores[k],
-            box: [
-              Math.max(0, Math.round(b640[0] * sx)),
-              Math.max(0, Math.round(b640[1] * sy)),
-              Math.min(origW, Math.round(b640[2] * sx)),
-              Math.min(origH, Math.round(b640[3] * sy)),
-            ],
-          });
-        }
+    }
+
+    for (const [lbl, bucket] of Object.entries(byLabel)) {
+      for (const k of nmsIndices(bucket.boxes, bucket.scores, 0.50)) {
+        const b640 = bucket.boxes[k];
+        detections.push({
+          label: lbl,
+          conf: bucket.scores[k],
+          box: [
+            Math.max(0, Math.round(b640[0] * sx)),
+            Math.max(0, Math.round(b640[1] * sy)),
+            Math.min(origW, Math.round(b640[2] * sx)),
+            Math.min(origH, Math.round(b640[3] * sy)),
+          ],
+        });
       }
     }
 
