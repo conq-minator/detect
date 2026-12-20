@@ -3,6 +3,7 @@
 **Real-Time Fog & Adverse-Weather Driving Hazard Warning System for Indian Roads**
 
 **Live Interactive Demo (GitHub Pages — Connected to Hugging Face ONNX Models):** https://conq-minator.github.io/detect/  
+**YouTube Video Demo:** https://youtu.be/O4SYTcAtMqY?si=uOkeqy_ht62YzJzN  
 **Hugging Face Space (Model Host & Static Mirror):** https://huggingface.co/spaces/antimony-sb/fogvision-adas  
 **Direct Hugging Face Static URL:** https://antimony-sb-fogvision-adas.static.hf.space
 
