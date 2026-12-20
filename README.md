@@ -1,5 +1,97 @@
-# fog detection
+# FogVision ADAS (FogGuard ADAS)
 
-Real-time foggy and rainy driving hazard warning system for Indian roads.
+**Real-Time Fog & Adverse-Weather Driving Hazard Warning System for Indian Roads**
 
-See [`fogguard-adas/README.md`](fogguard-adas/README.md) for full setup, architecture, Kaggle training scripts, and local inference instructions.
+**Live Interactive Demo (HTTPS, Live Dashcam & Image/Video Upload):** https://antimony-sb-fogvision-adas.static.hf.space  
+**Hugging Face Space:** https://huggingface.co/spaces/antimony-sb/fogvision-adas
+
+---
+
+## 1. The Problem: India's Winter Fog Road Safety Crisis
+
+Every winter across Northern India—especially along high-speed corridors in Uttar Pradesh, Haryana, Punjab, Delhi-NCR, and Bihar—dense fog and smog drop visibility to near zero, turning unlit vehicles, two-wheelers, pedestrians, and potholes into invisible hazards.
+
+### Official Road Accident Statistics (MoRTH — *Road Accidents in India*)
+- **2025:** **37,513** road accidents occurred under foggy/misty weather conditions, causing **17,015 fatalities** *(reported via The Indian Express)*.
+- **2024:** **33,955** accidents under foggy/misty conditions, resulting in **15,115 deaths** and **29,827 injuries** *(MoRTH / Medanta Road Safety)*.
+- **2023:** Crashes in foggy/misty weather claimed **14,617 lives** nationwide (~8.5% of all road fatalities in India).
+
+### Recent Real-World Incidents in Indian News
+- **December 16, 2025 — Yamuna Expressway Pile-Up (Mathura, Uttar Pradesh):** Near-zero visibility in dense winter fog triggered a chain-reaction collision involving **15–19 vehicles** (including ~8 passenger buses and multiple cars) near Milestone 127, killing **13–17 people** and injuring **60–100+** *(The Indian Express, The Hindu, The New Indian Express, Times of India)*.
+
+---
+
+## 2. Our Solution
+
+Heavy neural dehazing networks are too slow for affordable dashcams and edge laptops. **FogVision ADAS** solves low-visibility driving with a lightweight, real-time pipeline:
+
+1. **Fast LAB-Space CLAHE Contrast Enhancement (~2 ms at 640×640):** Enhances L-channel local contrast in fog, mist, and rain without neural dehazing overhead.
+2. **Three-Model Lightweight ONNX Ensemble:**
+   - **v1 Road Segmentation (`iddaw_seg_best.onnx`):** Segments `drivable_road` and detects Indian `two_wheeler`, `person`, `animal`, and `roadside_obstacle`.
+   - **v2 Dense-Fog Hazard Detector (`fog_det_v2_best.onnx`):** Fine-tuned on **DAWN + Foggy IDD-AW** for high-recall vehicle/person detection inside dense fog.
+   - **Fog Pothole Detector (`pothole_best.onnx`):** Detects water-filled and obscured potholes in low visibility.
+3. **Trajectory, Closing-Speed TTC & Green/Yellow/Red Safety Scoring:**
+   - Tracks bounding-box height growth (`dh/dt`) for **Time-to-Collision (TTC)** and lateral velocity (`dcx/dt`) to distinguish **passing vehicles (`GREEN [PASSING]`)** from **imminent collision threats (`RED [BRAKE]` / `[HIT RISK]`)** and **mid-range hazards (`YELLOW [CAUTION]`)**.
+   - Outputs a live **Safety Score (`0–100`)** and instant non-blocking audio/visual HUD warnings.
+4. **Live Dashcam & Web Demo:** Attaches directly to a live webcam/dashcam feed, processes uploaded MP4/WebM clips frame-by-frame, or runs completely client-side in-browser via `onnxruntime-web` (WebAssembly).
+
+---
+
+## 3. Architecture
+
+```text
+Live Dashcam / Video / Image / URL
+        │
+        ▼
+[LAB-Space CLAHE]  ──►  Contrast-boosted frame + visibility % estimate
+        │
+        ├──► [v1: iddaw_seg_best.onnx]  ──► drivable_road mask + two_wheeler + roadside_obstacle
+        ├──► [v2: fog_det_v2_best.onnx] ──► Dense-fog vehicles, persons, animals, obstacles
+        └──► [pothole_best.onnx]        ──► Fog/rain-obscured potholes
+                │
+                ▼
+[Class-Aware NMS + TrajectoryTracker]
+  ├─► Closing Speed (dh/dt) ──► Time-to-Collision (TTC)
+  ├─► Lateral Velocity (dcx/dt) ──► Collision Path vs. Passing By
+  └─► Road-Mask / Ego-Lane Overlap ──► GREEN (Safe) / YELLOW (Caution) / RED (Brake) + Safety Score (0-100)
+```
+
+---
+
+## 4. Datasets, Kaggle Training & Model Weights
+
+All models were trained headlessly on **Kaggle (`GPU T4 x2`, AMP enabled)** via the official Kaggle CLI (`fogguard-adas/kaggle/`):
+
+| Model | Architecture | Params | Weight Size (`.pt` / `.onnx`) | Training Datasets | Key Val Metrics |
+| --- | --- | --- | --- | --- | --- |
+| **v1 Road Seg** (`iddaw_seg_best`) | `yolo26s-seg` | `10,367,662` (`34.3 GFLOPs`) | `22.27 MB` / `39.85 MB` | **IDD-AW** (`nguyenit67/idd-aw-adverse-weather-drive-scenes-segmentation`, `3,430` train / `475` val) | `drivable_road` Box mAP50 `0.778`, `two_wheeler` `0.545`, Overall Box mAP50 `0.476` |
+| **v2 Fog Hazard** (`fog_det_v2_best`) | `yolo26s` | `9,951,734` | `19.38 MB` / `36.39 MB` | **DAWN** (`cornelioac/dawn-machinelearning`) + **IDD-AW** (capped obstacles + 50% `RandomFog`) | Box P `0.682`, R `0.438`, mAP50 `0.493`, mAP50-95 `0.285` |
+| **Fog Pothole** (`pothole_best`) | `yolo26n` | `2,389,735` (`5.4 GFLOPs`) | `5.20 MB` / `9.40 MB` | **RDD2022 India** (`vidishbijalwan/rdd2022-india-pothole-d40`) + `RandomFog`/`RandomRain` (`2,602` train / `229` val) | Box P `0.514`, R `0.510`, mAP50 `0.496` |
+
+### Lightweight Memory Footprint
+- **Peak Python ONNX Runtime RAM:** **`352.6 MB` RSS** (`27.0 MB` baseline → `192.5 MB` after model load → `352.6 MB` during inference).
+- **No PyTorch Required in Production:** `fogguard-adas/app/api.py` + `onnx_infer.py` run purely on `onnxruntime` + `opencv-python-headless` + `FastAPI`, making it deployable on edge laptops, `512 MB` containers, or directly inside a web browser via `onnxruntime-web`.
+
+---
+
+## 5. AWS Tooling & Deployment
+
+- **AWS SAM CLI (`fogguard-adas/template.yaml`) + Mangum (`app.api.handler`):** Defines the serverless `FogVisionApiFunction` (`HttpApi`) for local AWS serverless execution (`sam local start-api`) with zero AWS account required, and ready for AWS Lambda container deployment.
+- **AWS CodeBuild (`fogguard-adas/buildspec.yml`) & AWS Amplify (`amplify.yml`):** Automated container build and static frontend hosting specifications included in the repository.
+- **Live Hosting (Free Tier):** Deployed on **Hugging Face Static Spaces** (`https://antimony-sb-fogvision-adas.static.hf.space`) with GitHub Actions auto-sync (`.github/workflows/deploy-hf.yml`). Also exposes `/robots.txt`, `/llms.txt`, and JSON-LD schema for AI agent discovery.
+
+---
+
+## 6. Quick Start (Local)
+
+```powershell
+cd fogguard-adas
+pip install -r requirements.txt
+uvicorn app.api:app --host 127.0.0.1 --port 8000
+```
+Open **`http://127.0.0.1:8000`** for the web dashboard + Live Camera, or run the CLI ADAS pipeline directly:
+```powershell
+python app/main.py --source 0
+```
+
+See [`fogguard-adas/PRD.md`](fogguard-adas/PRD.md) and [`fogguard-adas/ARCHITECTURE.md`](fogguard-adas/ARCHITECTURE.md) for full product and technical specifications.

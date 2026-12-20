@@ -1,36 +1,18 @@
-# Architecture — FogGuard ADAS
+# Architecture — FogVision ADAS
 
-## 1. Training Pipeline (Kaggle Headless)
-All dataset preprocessing and model training execute on Kaggle via the official Kaggle CLI (`kaggle kernels push/status/logs/output`):
-1. **Kernel 1 (`kaggle/01_prep_iddaw`) — CPU**:
-   - Inspects IDD-AW directory layout and label mappings.
-   - Resizes RGB images to `640x640` `.jpg` (quality 90).
-   - Collapses IDD-AW classes into 6 safety classes and extracts normalized YOLO-seg polygons (`cv2.findContours` + `cv2.approxPolyDP`).
-   - Outputs `/kaggle/working/iddaw_yolo/` (`train/`, `val/`, `iddaw.yaml`).
-2. **Kernel 2 (`kaggle/02_train_iddaw_seg`) — GPU T4 x2**:
-   - Attaches Kernel 1 output via `kernel_sources`.
-   - Fine-tunes `yolo26s-seg.pt` (`imgsz=640`, `epochs=60`, `batch=32`, `device=[0,1]`, `amp=True`).
-   - Exports `best.pt` and simplified `best.onnx` to `/kaggle/working/export/`.
-3. **Kernel 3 (`kaggle/03_train_pothole`) — GPU T4 x2**:
-   - Attaches `vidishbijalwan/rdd2022-india-pothole-d40`.
-   - Converts annotations to single-class YOLO format (`0: pothole`) with 85/15 split and applies `Albumentations` fog/rain/brightness augmentations to the training split.
-   - Fine-tunes `yolo26n.pt` (`imgsz=640`, `epochs=80`, `batch=32`, `device=[0,1]`, `amp=True`).
-   - Exports `best.pt` and `best.onnx` to `/kaggle/working/export/`.
+## 1. Kaggle Training Pipeline (`kaggle/`)
+All preprocessing and training run headlessly on Kaggle via the Kaggle CLI:
+1. **`01_prep_iddaw/` (CPU):** Parses IDD-AW JSON polygons (`3,905` matched pairs: `3,430` train / `475` val), resizes to `640×640`, maps to 6 safety classes.
+2. **`02_train_iddaw_seg/` (GPU T4 x2, 60 epochs):** Trains `yolo26s-seg.pt` on IDD-AW → exports `iddaw_seg_best.pt` (`22.27 MB`) & `.onnx` (`39.85 MB`).
+3. **`03_train_pothole/` (GPU T4 x2, 80 epochs):** Converts RDD2022 India annotations + `Albumentations` fog/rain, trains `yolo26n.pt` → exports `pothole_best.pt` (`5.20 MB`) & `.onnx` (`9.40 MB`).
+4. **`04_train_fog_v2/` (GPU T4 x2, 50 epochs):** Combines **DAWN** + **IDD-AW** (capped `roadside_obstacle` + 50% `RandomFog`), trains `yolo26s.pt` with `cos_lr=True` → exports `fog_det_v2_best.pt` (`19.38 MB`) & `.onnx` (`36.39 MB`).
 
-## 2. Local Inference Pipeline (`app/`)
-```text
-Frame (Video / Webcam / RTSP)
-  │
-  ▼
-[preprocess.py] LAB-space CLAHE (L-channel, clipLimit=2.5, tileGridSize=8x8) [~2 ms]
-  │
-  ├──► [Model 1: yolo26s-seg + ByteTrack] ──► drivable_road mask + tracked obstacles
-  │
-  └──► [Model 2: yolo26n]                 ──► pothole bounding boxes
-          │
-          ▼
-[ttc_engine.py] Ego-lane fallback + mask overlap + box-height growth TTC + pothole Y-zone
-          │
-          ▼
-[alerts.py] Semi-transparent road mask + boxes/TTC + RED/YELLOW HUD + 1.5s-cooldown audio beep
-```
+## 2. Inference Pipeline (Local FastAPI & Browser WASM)
+- **Backend (`app/api.py` + `app/onnx_infer.py`):**
+  - Pure `onnxruntime` + `opencv-python-headless` (no PyTorch dependency; **`352.6 MB` peak RSS**).
+  - Merges v1 (`drivable_road` mask, `two_wheeler`, `roadside_obstacle`, `person`, `animal`) + v2 (`four_wheeler_heavy` + merged hazards) + `pothole_best` via class-aware NMS.
+  - `TrajectoryTracker` computes `dh/dt` (TTC), `dcx/dt` (pass-by vs. collision), and `safety_score` (`0–100`).
+  - Exposes `Mangum(app)` handler (`app.api.handler`) for AWS Lambda / **AWS SAM CLI** (`template.yaml`).
+- **Frontend (`frontend/`):**
+  - Connects to FastAPI when available; automatically falls back to **`browser_infer.js` (`onnxruntime-web` WASM)** on static hosting (Hugging Face Static Space).
+  - Includes `robots.txt`, `llms.txt`, JSON-LD (`SoftwareApplication`), and `#about` section for human and AI-agent readability.

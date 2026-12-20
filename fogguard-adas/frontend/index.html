@@ -3,7 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FogVision — Real-Time Fog Detection & Safer Driving</title>
+  <title>FogVision ADAS — Real-Time Fog Detection & Safer Driving</title>
+  <meta name="description" content="FogVision ADAS is a lightweight real-time foggy and rainy driving hazard warning system using LAB-CLAHE contrast enhancement, triple YOLO26 ONNX models (IDD-AW, DAWN, RDD2022 India), and trajectory-based Green/Yellow/Red collision alerts." />
+  <meta property="og:title" content="FogVision ADAS — Real-Time Fog Detection & Safer Driving" />
+  <meta property="og:description" content="Live dashcam, video, and image fog hazard detection with drivable road segmentation, pothole alerts, closing-speed TTC, and 0-100 safety score." />
+  <meta property="og:type" content="website" />
+  <link rel="alternate" type="text/plain" title="AI Agent Summary (llms.txt)" href="llms.txt" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "FogVision ADAS",
+    "applicationCategory": "AutomotiveSafetyApplication",
+    "operatingSystem": "Web Browser, Windows, Linux",
+    "description": "Real-time foggy and rainy driving hazard warning system for Indian roads combining LAB-space CLAHE, triple YOLO26 ONNX models (IDD-AW, DAWN, RDD2022), closing-speed Time-to-Collision (TTC), and Green/Yellow/Red crash-risk alerts.",
+    "url": "https://antimony-sb-fogvision-adas.static.hf.space",
+    "codeRepository": "https://github.com/conq-minator/detect",
+    "featureList": [
+      "Live dashcam and webcam hazard detection",
+      "LAB-space CLAHE fog contrast enhancement",
+      "Drivable road segmentation (IDD-AW)",
+      "Dense-fog vehicle, pedestrian, and two-wheeler detection (DAWN + IDD-AW)",
+      "Fog-augmented pothole detection (RDD2022 India)",
+      "Closing-speed TTC and Green/Yellow/Red trajectory safety scoring",
+      "AWS SAM CLI serverless packaging (template.yaml + Mangum)"
+    ]
+  }
+  </script>
   <link rel="stylesheet" href="style.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -350,6 +376,61 @@
         <p id="assessmentText">
           <strong>Real-Time AI Assessment:</strong> Upload a foggy dashcam image, video, or start the live camera to view detected classes, confidence scores, and safety alerts.
         </p>
+      </div>
+    </section>
+
+    <!-- About & Technical Overview (Human + AI Agent Readable) -->
+    <section class="card about-section" id="about" aria-label="About FogVision ADAS">
+      <div class="card-header">
+        <div class="header-with-icon">
+          <span class="icon-badge blue-glow-bg" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+          </span>
+          <h2>About FogVision ADAS — Problem, Architecture &amp; Benchmarks</h2>
+        </div>
+        <a class="status-pill" href="llms.txt" target="_blank">llms.txt</a>
+      </div>
+
+      <div class="about-grid">
+        <div class="about-block">
+          <h3>The Problem: Indian Winter Fog Accidents</h3>
+          <p>
+            Every winter across Northern India, dense fog drops highway visibility to near zero, triggering deadly multi-vehicle pile-ups.
+            According to India's Ministry of Road Transport and Highways (<strong>MoRTH</strong>) <em>Road Accidents in India</em> reports:
+          </p>
+          <ul>
+            <li><strong>2025:</strong> 37,513 fog/mist accidents causing <strong>17,015 fatalities</strong>.</li>
+            <li><strong>2024:</strong> 33,955 fog/mist accidents causing <strong>15,115 deaths</strong> and 29,827 injuries.</li>
+            <li><strong>Dec 16, 2025 (Yamuna Expressway):</strong> Near-zero fog visibility caused a 15–19 vehicle pile-up near Mathura killing 13–17 people and injuring 60–100+.</li>
+          </ul>
+        </div>
+
+        <div class="about-block">
+          <h3>Our Solution &amp; Live Dashcam Demo</h3>
+          <p>
+            Instead of slow neural dehazing, FogVision ADAS runs <strong>LAB-space CLAHE</strong> (~2 ms contrast boost) paired with a
+            <strong>3-model ONNX Runtime ensemble</strong> and trajectory-based <strong>Green (Safe) / Yellow (Caution) / Red (Brake)</strong> risk scoring:
+          </p>
+          <ul>
+            <li><strong>Closing-Speed TTC &amp; Pass-By Filter:</strong> Tracks bounding-box growth (<code>dh/dt</code>) and lateral motion (<code>dcx/dt</code>) to separate passing traffic from collision threats.</li>
+            <li><strong>Live Dashcam Ready:</strong> Works on live webcams/dashcams, MP4/WebM videos, public URLs, and still images—locally or directly in-browser via WebAssembly.</li>
+            <li><strong>AWS Tooling:</strong> Packaged with <strong>AWS SAM CLI</strong> (<code>template.yaml</code>) and <code>Mangum</code> ASGI handler for serverless compatibility.</li>
+          </ul>
+        </div>
+
+        <div class="about-block">
+          <h3>Datasets, Kaggle Training &amp; Lightweight Footprint</h3>
+          <ul>
+            <li><strong>v1 Road Seg (<code>iddaw_seg_best.onnx</code>, 39.85 MB):</strong> <code>yolo26s-seg</code> (10.37M params) trained on <strong>IDD-AW</strong> (3,430 train / 475 val); <code>0.778</code> Box mAP50 on <code>drivable_road</code>.</li>
+            <li><strong>v2 Dense-Fog Detector (<code>fog_det_v2_best.onnx</code>, 36.39 MB):</strong> <code>yolo26s</code> (9.95M params) trained on <strong>DAWN + Foggy IDD-AW</strong> with synthetic <code>RandomFog</code>; <code>0.493</code> Box mAP50.</li>
+            <li><strong>Fog Pothole Detector (<code>pothole_best.onnx</code>, 9.40 MB):</strong> <code>yolo26n</code> (2.39M params) trained on <strong>RDD2022 India</strong> + fog/rain aug; <code>0.496</code> Box mAP50.</li>
+            <li><strong>Peak Memory:</strong> Only <strong>352.6 MB RSS</strong> in Python ONNX Runtime (runs on lightweight edge laptops and 512 MB containers).</li>
+          </ul>
+        </div>
       </div>
     </section>
   </main>

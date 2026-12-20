@@ -1,0 +1,33 @@
+# FogVision ADAS (FogGuard ADAS)
+
+> Real-time foggy and rainy driving hazard detection, road segmentation, and collision-warning system built for Indian highways and dashcams.
+
+## Live Demo & Source
+- Live Web App (Static ONNX WebAssembly): https://antimony-sb-fogvision-adas.static.hf.space
+- Hugging Face Space: https://huggingface.co/spaces/antimony-sb/fogvision-adas
+- GitHub Repository: https://github.com/conq-minator/detect
+
+## The Problem (Indian Winter Fog Crisis)
+- According to India's Ministry of Road Transport and Highways (MoRTH) *Road Accidents in India* reports:
+  - 2025: 37,513 road accidents and 17,015 fatalities occurred in foggy/misty weather conditions.
+  - 2024: 33,955 accidents, 15,115 deaths, and 29,827 injuries in foggy/misty conditions.
+  - 2023: 14,617 lives lost in foggy/misty weather (~8.5% of all road deaths in India).
+- Major recent incident: On December 16, 2025, near-zero visibility in dense winter fog on the Yamuna Expressway (Mathura, UP) triggered a 15-19 vehicle chain-reaction pile-up killing 13-17 people and injuring 60-100+.
+
+## How FogVision ADAS Solves It
+1. Fast Contrast Enhancement: OpenCV LAB-space CLAHE (~2 ms at 640x640) boosts visibility in fog/mist without heavy neural dehazing latency.
+2. Three-Model Lightweight ONNX Ensemble (runs in-browser via onnxruntime-web WASM or locally via FastAPI):
+   - Model 1 (v1 Road Segmentation): `iddaw_seg_best.onnx` (yolo26s-seg, 10.37M params, 39.85 MB, trained on IDD-AW 3,430 train / 475 val images) -> `drivable_road` mask (0.778 Box mAP50) + Indian `two_wheeler` (0.545 Box mAP50) + `roadside_obstacle`.
+   - Model 2 (v2 Dense-Fog Hazard Detector): `fog_det_v2_best.onnx` (yolo26s, 9.95M params, 36.39 MB, trained on DAWN + Foggy IDD-AW with RandomFog augmentation) -> high-recall vehicle/person/animal/obstacle detection in dense fog (0.493 Box mAP50, 0.682 Precision).
+   - Model 3 (Fog Pothole Detector): `pothole_best.onnx` (yolo26n, 2.39M params, 9.40 MB, trained on RDD2022 India Pothole + RandomFog/RandomRain) -> `pothole` detection (0.496 Box mAP50).
+3. Trajectory, Closing-Speed TTC & Safety Score (0-100):
+   - Tracks bounding-box growth rate (`dh/dt`) for Time-to-Collision (TTC) and lateral velocity (`dcx/dt`) to separate **PASSING** objects (`GREEN`) from **HIT RISK / BRAKE** threats (`RED`) and mid-range **CAUTION** hazards (`YELLOW`).
+   - Peak Python ONNX Runtime memory footprint: **352.6 MB RSS** (fits on edge laptops and 512 MB containers).
+
+## How to Use the Website
+1. Upload Image / Video: Drag and drop a JPG, PNG, MP4, or WebM dashcam clip and click "Run Detection".
+2. Dataset URL / S3: Paste any public image URL or S3 object URL.
+3. Live Camera: Click "Start Live Camera" to connect a live webcam or dashcam feed for continuous frame-by-frame hazard detection and Green/Yellow/Red alerts.
+
+## AWS Tooling
+- Packaged with **AWS SAM CLI** (`template.yaml`) and **Mangum** (`app.api.handler`) for serverless AWS Lambda / API Gateway compatibility and local `sam local start-api` testing.
