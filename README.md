@@ -1,6 +1,6 @@
 <div align="center">
 
-# FogVision ADAS (FogGuard ADAS)
+# FogVision ADAS
 
 ### See Through Winter Fog. Act in Milliseconds.
 
