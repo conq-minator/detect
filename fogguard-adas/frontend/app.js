@@ -106,7 +106,7 @@ async function checkApiHealth() {
       apiStatusText.textContent = "Connected (Live Model)";
       return;
     }
-  } catch {}
+  } catch { }
 
   backendOnline = false;
   if (window.FogVisionBrowser) {
@@ -426,10 +426,42 @@ async function runFilePrediction(file) {
       }
       if (liveInFlight || inputVideo.readyState < 2) return;
 
+      // In-Browser ONNX fallback for video when backend is offline
+      if (!backendOnline && window.FogVisionBrowser) {
+        liveInFlight = true;
+        const t0 = performance.now();
+        window.FogVisionBrowser.runBrowserInference(
+          inputVideo,
+          {
+            preprocess_fog: optPreprocess.checked,
+            enable_ttc: optTtc.checked,
+            segment_road: optRoadSeg.checked
+          },
+          (msg) => {
+            apiStatusText.textContent = msg;
+          }
+        )
+          .then((data) => {
+            if (!inputVideo.ended) {
+              applyPredictionResult(data, Math.round(performance.now() - t0), false);
+              previewStatusBadge.textContent = "Live video detecting (ONNX)...";
+              apiStatusDot.classList.add("connected");
+              apiStatusText.textContent = "In-Browser ONNX (Live)";
+            }
+          })
+          .catch((err) => {
+            console.error("Browser ONNX video error:", err);
+          })
+          .finally(() => {
+            liveInFlight = false;
+          });
+        return;
+      }
+
       const vw = inputVideo.videoWidth || 640;
       const vh = inputVideo.videoHeight || 360;
-      // Scale down slightly for faster CPU detection
-      const scale = Math.min(1, 640 / vw);
+      // Scale down to 416px max width for lower RAM & faster free-tier inference
+      const scale = Math.min(1, 416 / vw);
       liveCaptureCanvas.width = Math.round(vw * scale);
       liveCaptureCanvas.height = Math.round(vh * scale);
       liveCaptureCtx.drawImage(
@@ -474,13 +506,13 @@ async function runFilePrediction(file) {
           }
         },
         "image/jpeg",
-        0.75
+        0.65
       );
     };
 
     // Process frames continuously while the video plays
     sendVideoFrame();
-    videoDetectTimer = setInterval(sendVideoFrame, 500);
+    videoDetectTimer = setInterval(sendVideoFrame, 750);
     return;
   }
 
@@ -636,7 +668,7 @@ function applyPredictionResult(data, roundtripMs, isVideo) {
   }
 }
 
-// Render confidence score bars for all 6 IDDAW classes
+// Render confidence score bars for all 6 IDDAW classes + pothole
 function renderConfidenceRows(detections) {
   const map = new Map();
   detections.forEach((d) => map.set(d.class, d));
